@@ -108,6 +108,9 @@
 @interface SBAwayBulletinCell : SBAwayListItemCell
 @end
 
+@interface SBAwayBulletinFloatingCell : SBAwayBulletinCell
+@end
+
 @interface SBAwayBulletinListController : NSObject
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
 - (void)observer:(id)observer removeBulletin:(id)bulletin;
@@ -2374,6 +2377,31 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     }
 }
 
+- (NSArray *)notificationViewsInAwayView:(SBAwayView *)awayView {
+    if (!awayView) return nil;
+    NSMutableArray *list = [NSMutableArray array];
+    for (UIView *sub in awayView.subviews) {
+        if (sub == self.lockContainer || sub == self.expandedOverlay) continue;
+        if ([self isPasscodeView:sub] || [self isStockClutterView:sub]) continue;
+        NSString *clsName = NSStringFromClass([sub class]);
+        if (clsName &&
+            ([clsName rangeOfString:@"Bulletin" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [clsName rangeOfString:@"Alert" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [clsName rangeOfString:@"Notification" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+            [list addObject:sub];
+        }
+    }
+    return list;
+}
+
+- (void)resetNotificationViewsTransforms {
+    NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
+    for (UIView *nv in nViews) {
+        nv.transform = CGAffineTransformIdentity;
+        nv.alpha = 1.0f;
+    }
+}
+
 - (void)attachToAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
     self.unlockSuppressUntil = 0.0;
@@ -2383,6 +2411,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.lockContainer.transform = CGAffineTransformIdentity;
     self.lockContainer.alpha = 1.0f;
     self.homeBarPill.transform = CGAffineTransformIdentity;
+    [self resetNotificationViewsTransforms];
     [self hideStockClutterInAwayView:awayView];
     [self updateOwnViewsVisibility];
     [self.clockHeaderView updateClockAndDate];
@@ -2488,9 +2517,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         }
     }
 
-    // 6. Position Bulletin List safely (only mutate when needed!)
+    // 6. Position Bulletin List safely (only mutate when needed & NOT mid-swipe-up!)
     UIView *bv = [self bulletinListViewInAwayView:awayView];
-    if (bv && hasNotifs && !self.passcodeActive && ![self isUnlockSuppressed]) {
+    if (bv && hasNotifs && !self.passcodeActive && ![self isUnlockSuppressed] &&
+        CGAffineTransformIsIdentity(bv.transform)) {
         CGRect targetBV = [self bulletinZoneRectForBounds:bounds];
         if (fabsf((float)(bv.frame.origin.y - targetBV.origin.y)) > 1.0f ||
             fabsf((float)(bv.frame.size.height - targetBV.size.height)) > 1.0f) {
@@ -2612,12 +2642,20 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (pan.state == UIGestureRecognizerStateChanged) {
         CGFloat dy = MAX(0.0f, -tr.y);
         CGFloat progress = MIN(1.0f, dy / (h * 0.55f));
-        // Single GPU container transform -> locked 60fps on iPhone 4S!
-        self.lockContainer.transform = CGAffineTransformMakeTranslation(0.0f, -dy * 0.88f);
-        self.lockContainer.alpha = MAX(0.25f, 1.0f - progress * 0.65f);
+        CGAffineTransform lift = CGAffineTransformMakeTranslation(0.0f, -dy * 0.88f);
+        CGFloat fadeAlpha = MAX(0.25f, 1.0f - progress * 0.65f);
+
+        self.lockContainer.transform = lift;
+        self.lockContainer.alpha = fadeAlpha;
         if (self.isExpanded) {
-            self.expandedOverlay.transform = CGAffineTransformMakeTranslation(0.0f, -dy * 0.88f);
+            self.expandedOverlay.transform = lift;
             self.expandedOverlay.alpha = MAX(0.20f, 1.0f - progress * 0.70f);
+        }
+        // Move ALL notification views UP smoothly in lockstep with the Lock Screen!
+        NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
+        for (UIView *nv in nViews) {
+            nv.transform = lift;
+            nv.alpha = fadeAlpha;
         }
         self.homeBarPill.transform = CGAffineTransformMakeScale(1.08f, 1.0f);
         return;
@@ -2625,6 +2663,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
         CGFloat dy = MAX(0.0f, -tr.y);
+        NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
         // Require a clear higher swipe up (125pt, or purposeful fast flick >= 75pt)
         BOOL shouldUnlock = (pan.state == UIGestureRecognizerStateEnded) &&
                             (dy >= 125.0f || (vel.y <= -680.0f && dy >= 75.0f));
@@ -2638,11 +2677,16 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
             // Modern iPhone X-18 smooth curtain slide-up off screen + silent unlock!
             LM18FluidAnimate(0.24, ^{
-                self.lockContainer.transform = CGAffineTransformMakeTranslation(0.0f, -h);
+                CGAffineTransform offTop = CGAffineTransformMakeTranslation(0.0f, -h);
+                self.lockContainer.transform = offTop;
                 self.lockContainer.alpha = 0.0f;
                 if (self.isExpanded) {
-                    self.expandedOverlay.transform = CGAffineTransformMakeTranslation(0.0f, -h);
+                    self.expandedOverlay.transform = offTop;
                     self.expandedOverlay.alpha = 0.0f;
+                }
+                for (UIView *nv in nViews) {
+                    nv.transform = offTop;
+                    nv.alpha = 0.0f;
                 }
             }, ^(BOOL finished) {
                 self.isCurtainUnlocking = NO;
@@ -2654,6 +2698,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 self.expandedOverlay.alpha = 0.0f;
                 self.isExpanded = NO;
                 [self.cardView setExpandedMode:NO animated:NO];
+                for (UIView *nv in nViews) {
+                    nv.transform = CGAffineTransformIdentity;
+                    nv.alpha = 1.0f;
+                }
             });
 
             // Trigger silent native unlock immediately alongside the curtain glide!
@@ -2666,6 +2714,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 if (self.isExpanded) {
                     self.expandedOverlay.transform = CGAffineTransformIdentity;
                     self.expandedOverlay.alpha = 1.0f;
+                }
+                for (UIView *nv in nViews) {
+                    nv.transform = CGAffineTransformIdentity;
+                    nv.alpha = 1.0f;
                 }
             }, nil);
         }
@@ -3206,6 +3258,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.lockContainer.transform = CGAffineTransformIdentity;
     self.lockContainer.alpha = 1.0f;
     self.homeBarPill.transform = CGAffineTransformIdentity;
+    [self resetNotificationViewsTransforms];
     [self updateOwnViewsVisibility];
     [self startClockTimer];
     [self refreshNowPlayingAnimated:YES];
@@ -3404,40 +3457,90 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 %end
 
-static void LM18StyleNotificationCell(UITableViewCell *cell) {
-    if (!cell) return;
-    CGFloat w = cell.bounds.size.width;
-    CGFloat h = cell.bounds.size.height;
-    if (w < 100.0f || h < 20.0f) return;
+static void LM18CleanStockNotificationChromeInView(UIView *root, UIView *keepCard, int depth) {
+    if (!root || depth > 4) return;
+    for (UIView *sub in root.subviews) {
+        if (sub == keepCard || sub.tag == 180901) continue;
+        if ([sub isKindOfClass:[UILabel class]]) continue;
 
-    cell.backgroundColor = [UIColor clearColor];
-    cell.contentView.backgroundColor = [UIColor clearColor];
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (cell.backgroundView) {
-        cell.backgroundView.hidden = YES;
-        cell.backgroundView.alpha = 0.0f;
-    }
+        NSString *cls = NSStringFromClass([sub class]);
+        BOOL isChromeClass = (cls &&
+            ([cls rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [cls rangeOfString:@"Gloss" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [cls rangeOfString:@"Separator" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [cls rangeOfString:@"Shadow" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [cls rangeOfString:@"Bezel" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [cls rangeOfString:@"Highlight" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [cls rangeOfString:@"Gradient" options:NSCaseInsensitiveSearch].location != NSNotFound));
 
-    // Hide stock iOS 6 glossy shine bars, bevel backgrounds & 1px horizontal dividers
-    for (UIView *sub in cell.subviews) {
-        if (sub.tag == 180901 || sub == cell.contentView) continue;
-        if ([sub isKindOfClass:[UIImageView class]] || sub.bounds.size.height <= 3.0f || sub.bounds.size.width > 120.0f) {
+        if (isChromeClass) {
             sub.hidden = YES;
             sub.alpha = 0.0f;
+            continue;
         }
-    }
-    for (UIView *sub in cell.contentView.subviews) {
         if ([sub isKindOfClass:[UIImageView class]]) {
-            if (sub.bounds.size.width > 80.0f || sub.bounds.size.height <= 3.0f) {
+            if (sub.bounds.size.width > 54.0f || sub.bounds.size.height <= 3.5f) {
                 sub.hidden = YES;
                 sub.alpha = 0.0f;
             } else if (sub.bounds.size.width >= 20.0f && sub.bounds.size.height >= 20.0f) {
                 sub.layer.cornerRadius = 7.5f;
                 sub.clipsToBounds = YES;
             }
-        } else if (sub.bounds.size.height <= 2.5f && sub.bounds.size.width > 80.0f) {
+            continue;
+        }
+        if (sub.bounds.size.height <= 3.0f && sub.bounds.size.width > 60.0f) {
             sub.hidden = YES;
             sub.alpha = 0.0f;
+            continue;
+        }
+        sub.backgroundColor = [UIColor clearColor];
+        sub.layer.shadowOpacity = 0.0f;
+        sub.layer.borderWidth = 0.0f;
+        if (depth < 4) {
+            LM18CleanStockNotificationChromeInView(sub, keepCard, depth + 1);
+        }
+    }
+}
+
+static void LM18ClampLabelsInsideWidth(UIView *root, CGFloat maxRightX, int depth) {
+    if (!root || depth > 4) return;
+    for (UIView *sub in root.subviews) {
+        if (sub.tag == 180901) continue;
+        if ([sub isKindOfClass:[UILabel class]]) {
+            CGRect f = sub.frame;
+            if (f.origin.x + f.size.width > maxRightX) {
+                if (f.origin.x > maxRightX * 0.50f) {
+                    // Right-aligned timestamp ("bây giờ" / "1 phút trước"): shift cleanly inward!
+                    CGFloat overflow = (f.origin.x + f.size.width) - maxRightX;
+                    f.origin.x = MAX(0.0f, f.origin.x - overflow);
+                } else {
+                    f.size.width = MAX(40.0f, maxRightX - f.origin.x);
+                }
+                sub.frame = f;
+            }
+        } else if (depth < 4) {
+            LM18ClampLabelsInsideWidth(sub, maxRightX - sub.frame.origin.x, depth + 1);
+        }
+    }
+}
+
+static void LM18StyleNotificationCell(UIView *cell) {
+    if (!cell) return;
+    CGFloat w = cell.bounds.size.width;
+    CGFloat h = cell.bounds.size.height;
+    if (w < 100.0f || h < 20.0f) return;
+
+    cell.backgroundColor = [UIColor clearColor];
+    cell.layer.shadowOpacity = 0.0f;
+    cell.layer.borderWidth = 0.0f;
+    BOOL isTableCell = [cell isKindOfClass:[UITableViewCell class]];
+    UITableViewCell *tc = isTableCell ? (UITableViewCell *)cell : nil;
+    if (tc) {
+        tc.contentView.backgroundColor = [UIColor clearColor];
+        tc.selectionStyle = UITableViewCellSelectionStyleNone;
+        if (tc.backgroundView) {
+            tc.backgroundView.hidden = YES;
+            tc.backgroundView.alpha = 0.0f;
         }
     }
 
@@ -3457,14 +3560,57 @@ static void LM18StyleNotificationCell(UITableViewCell *cell) {
         [cell sendSubviewToBack:card];
     }
 
-    // Gently pad content inside the floating rounded pill
-    CGRect cf = cell.contentView.frame;
-    if (cf.origin.x < 4.0f || cf.size.width > w - 8.0f) {
-        cell.contentView.frame = CGRectMake(6.0f, 0.0f, w - 12.0f, h);
+    // Clean stock glossy backgrounds & dividers cleanly at all subview levels
+    LM18CleanStockNotificationChromeInView(cell, card, 0);
+
+    // Pad contentView cleanly inside the floating rounded pill & clamp ALL timestamps inside right edge
+    if (tc) {
+        tc.contentView.frame = CGRectMake(6.0f, 0.0f, w - 12.0f, h);
     }
+    LM18ClampLabelsInsideWidth(cell, w - 24.0f, 0);
 }
 
 %hook SBAwayListItemCell
+
+- (void)layoutSubviews {
+    %orig;
+    LM18StyleNotificationCell(self);
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    LM18StyleNotificationCell(self);
+}
+
+%end
+
+%hook SBAwayBulletinCell
+
+- (void)layoutSubviews {
+    %orig;
+    LM18StyleNotificationCell(self);
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    LM18StyleNotificationCell(self);
+}
+
+%end
+
+%hook SBAwayBulletinFloatingCell
+
+- (void)drawRect:(CGRect)rect {
+    // Suppress stock iOS 6 glossy 2012 black/white gradient background
+}
+
+- (void)setBackgroundView:(UIView *)bgView {
+    %orig;
+    if (bgView) {
+        bgView.hidden = YES;
+        bgView.alpha = 0.0f;
+    }
+}
 
 - (void)layoutSubviews {
     %orig;
@@ -3482,7 +3628,7 @@ static void LM18StyleNotificationCell(UITableViewCell *cell) {
 
 - (void)setFrame:(CGRect)frame {
     LM18LockController *ctrl = [LM18LockController sharedController];
-    if (ctrl.isAdjustingLayout) {
+    if (ctrl.isAdjustingLayout || !CGAffineTransformIsIdentity(self.transform)) {
         %orig(frame);
         return;
     }
@@ -3499,7 +3645,10 @@ static void LM18StyleNotificationCell(UITableViewCell *cell) {
         self.clipsToBounds = YES;
         CGFloat maxH = self.bounds.size.height;
         for (UIView *sub in self.subviews) {
-            if ([sub isKindOfClass:[UIImageView class]]) {
+            NSString *subCls = NSStringFromClass([sub class]);
+            if ([sub isKindOfClass:[UIImageView class]] ||
+                (subCls && ([subCls rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                            [subCls rangeOfString:@"Gloss" options:NSCaseInsensitiveSearch].location != NSNotFound))) {
                 sub.hidden = YES;
                 sub.alpha = 0.0f;
                 continue;
@@ -3516,8 +3665,17 @@ static void LM18StyleNotificationCell(UITableViewCell *cell) {
                 tv.separatorStyle = UITableViewCellSeparatorStyleNone;
                 tv.separatorColor = [UIColor clearColor];
             }
+            if ([sub isKindOfClass:[UITableViewCell class]] ||
+                (subCls && [subCls rangeOfString:@"Cell" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                LM18StyleNotificationCell(sub);
+            }
             for (UIView *sub2 in sub.subviews) {
-                if ([sub2 isKindOfClass:[UIImageView class]] && sub2.bounds.size.width > 120.0f) {
+                NSString *sub2Cls = NSStringFromClass([sub2 class]);
+                if ([sub2 isKindOfClass:[UITableViewCell class]] ||
+                    (sub2Cls && [sub2Cls rangeOfString:@"Cell" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                    LM18StyleNotificationCell(sub2);
+                } else if (([sub2 isKindOfClass:[UIImageView class]] && sub2.bounds.size.width > 60.0f) ||
+                           (sub2Cls && [sub2Cls rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
                     sub2.hidden = YES;
                     sub2.alpha = 0.0f;
                 } else if ([sub2 isKindOfClass:[UITableView class]] || [sub2 isKindOfClass:[UIScrollView class]]) {
