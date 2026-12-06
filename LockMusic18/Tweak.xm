@@ -1303,12 +1303,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) {
         SBUIController *uic = [uiCls sharedInstance];
         if (uic) {
-            if ([uic respondsToSelector:@selector(curvedBatteryCapacityAsPercentage)]) {
-                int p = [uic curvedBatteryCapacityAsPercentage];
+            // Prefer raw hardware battery capacity percentage (true mAh remaining)
+            if ([uic respondsToSelector:@selector(batteryCapacityAsPercentage)]) {
+                int p = [uic batteryCapacityAsPercentage];
                 if (p >= 0 && p <= 100) pct = p;
             }
-            if (pct < 0 && [uic respondsToSelector:@selector(batteryCapacityAsPercentage)]) {
-                int p = [uic batteryCapacityAsPercentage];
+            if (pct < 0 && [uic respondsToSelector:@selector(curvedBatteryCapacityAsPercentage)]) {
+                int p = [uic curvedBatteryCapacityAsPercentage];
                 if (p >= 0 && p <= 100) pct = p;
             }
             if ([uic respondsToSelector:@selector(isBatteryCharging)]) {
