@@ -111,6 +111,21 @@
 @interface SBAwayBulletinFloatingCell : SBAwayBulletinCell
 @end
 
+@interface UIStatusBarBackgroundView : UIView
+@end
+
+@interface UIStatusBarItemView : UIView
+- (id)contentsImageForStyle:(int)style;
+- (CGFloat)updateContentsAndWidth;
+- (CGFloat)extraLeftPadding;
+- (CGFloat)extraRightPadding;
+- (BOOL)updateForNewData:(id)data actions:(int)actions;
+@end
+
+@interface UIStatusBarBatteryItemView : UIStatusBarItemView
+- (BOOL)_needsAccessoryImage;
+@end
+
 @interface SBAwayBulletinListController : NSObject
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
 - (void)observer:(id)observer removeBulletin:(id)bulletin;
@@ -3390,6 +3405,208 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 // ============================================================================
 // SpringBoard Hooks
 // ============================================================================
+static int LM18ReadRawBatteryPercentage(BOOL *outCharging, id fallbackItem) {
+    int pct = -1;
+    BOOL charging = NO;
+    Class uiCls = NSClassFromString(@"SBUIController");
+    if (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) {
+        SBUIController *uic = [uiCls sharedInstance];
+        if (uic) {
+            if ([uic respondsToSelector:@selector(batteryCapacityAsPercentage)]) {
+                int p = [uic batteryCapacityAsPercentage];
+                if (p >= 0 && p <= 100) pct = p;
+            }
+            if (pct < 0 && [uic respondsToSelector:@selector(curvedBatteryCapacityAsPercentage)]) {
+                int p = [uic curvedBatteryCapacityAsPercentage];
+                if (p >= 0 && p <= 100) pct = p;
+            }
+            if ([uic respondsToSelector:@selector(isBatteryCharging)]) {
+                charging = [uic isBatteryCharging];
+            } else if ([uic respondsToSelector:@selector(isOnAC)]) {
+                charging = [uic isOnAC];
+            }
+        }
+    }
+    if (fallbackItem) {
+        @try {
+            if (pct < 0) {
+                id capObj = [fallbackItem valueForKey:@"_capacity"];
+                if ([capObj isKindOfClass:[NSNumber class]]) {
+                    int c = [(NSNumber *)capObj intValue];
+                    if (c >= 0 && c <= 100) pct = c;
+                }
+            }
+            if (!charging) {
+                id stObj = [fallbackItem valueForKey:@"_state"];
+                if ([stObj isKindOfClass:[NSNumber class]]) {
+                    int st = [(NSNumber *)stObj intValue];
+                    if (st == 1 || st == 2) charging = YES;
+                }
+            }
+        } @catch (NSException *e) {
+        }
+    }
+    if (pct < 0) {
+        UIDevice *dev = [UIDevice currentDevice];
+        dev.batteryMonitoringEnabled = YES;
+        float lvl = dev.batteryLevel;
+        pct = (lvl >= 0.0f) ? (int)lroundf(lvl * 100.0f) : 100;
+        if (!charging) {
+            charging = (dev.batteryState == UIDeviceBatteryStateCharging || dev.batteryState == UIDeviceBatteryStateFull);
+        }
+    }
+    if (outCharging) *outCharging = charging;
+    return MAX(0, MIN(100, pct));
+}
+
+static UIImage *LM18StatusBarBatteryImage(int pct, BOOL charging) {
+    static int gLastPct = -1;
+    static BOOL gLastCharging = NO;
+    static UIImage *gCachedBatteryImg = nil;
+
+    pct = MAX(0, MIN(100, pct));
+    if (gCachedBatteryImg && gLastPct == pct && gLastCharging == charging) {
+        return gCachedBatteryImg;
+    }
+
+    // Pure iOS 18 rounded battery icon (no digits inside; % stays on the left!)
+    CGSize sz = CGSizeMake(27.0f, 20.0f);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+
+    CGRect bodyRect = CGRectMake(0.5f, 4.25f, 23.0f, 11.5f);
+    UIBezierPath *bodyPath = [UIBezierPath bezierPathWithRoundedRect:bodyRect cornerRadius:3.2f];
+
+    // Subtle dark backing for legibility over light wallpapers
+    [[UIColor colorWithWhite:0.0f alpha:0.20f] setFill];
+    [bodyPath fill];
+
+    // Crisp iOS 18 translucent rounded outline
+    [[UIColor colorWithWhite:1.0f alpha:0.48f] setStroke];
+    bodyPath.lineWidth = 1.0f;
+    [bodyPath stroke];
+
+    // Right rounded battery terminal nub
+    CGRect nubRect = CGRectMake(24.5f, 8.0f, 1.5f, 4.0f);
+    UIBezierPath *nubPath = [UIBezierPath bezierPathWithRoundedRect:nubRect
+                                                  byRoundingCorners:(UIRectCornerTopRight | UIRectCornerBottomRight)
+                                                        cornerRadii:CGSizeMake(1.0f, 1.0f)];
+    [[UIColor colorWithWhite:1.0f alpha:0.50f] setFill];
+    [nubPath fill];
+
+    // Inner dynamic fill bar (inset 2pt inside outline)
+    CGRect innerTrack = CGRectInset(bodyRect, 2.0f, 2.0f);
+    CGFloat frac = (CGFloat)pct / 100.0f;
+    CGFloat fillW = MAX(2.0f, innerTrack.size.width * frac);
+    CGRect fillRect = CGRectMake(innerTrack.origin.x, innerTrack.origin.y, fillW, innerTrack.size.height);
+    UIBezierPath *fillPath = [UIBezierPath bezierPathWithRoundedRect:fillRect cornerRadius:1.6f];
+
+    if (charging) {
+        [[UIColor colorWithRed:0.20f green:0.84f blue:0.32f alpha:1.0f] setFill];
+    } else if (pct <= 20) {
+        [[UIColor colorWithRed:1.0f green:0.23f blue:0.19f alpha:1.0f] setFill];
+    } else {
+        [[UIColor whiteColor] setFill];
+    }
+    [fillPath fill];
+
+    // Centered crisp white lightning bolt when charging
+    if (charging) {
+        CGFloat boltW = 5.6f;
+        CGFloat boltH = 9.4f;
+        CGFloat bx = bodyRect.origin.x + (bodyRect.size.width - boltW) * 0.5f;
+        CGFloat by = bodyRect.origin.y + (bodyRect.size.height - boltH) * 0.5f;
+        UIBezierPath *bolt = [UIBezierPath bezierPath];
+        [bolt moveToPoint:CGPointMake(bx + boltW * 0.64f, by)];
+        [bolt addLineToPoint:CGPointMake(bx, by + boltH * 0.56f)];
+        [bolt addLineToPoint:CGPointMake(bx + boltW * 0.46f, by + boltH * 0.56f)];
+        [bolt addLineToPoint:CGPointMake(bx + boltW * 0.34f, by + boltH)];
+        [bolt addLineToPoint:CGPointMake(bx + boltW, by + boltH * 0.42f)];
+        [bolt addLineToPoint:CGPointMake(bx + boltW * 0.54f, by + boltH * 0.42f)];
+        [bolt closePath];
+
+        CGContextSaveGState(ctx);
+        CGContextSetShadowWithColor(ctx, CGSizeMake(0.0f, 0.5f), 1.0f, [UIColor colorWithWhite:0.0f alpha:0.45f].CGColor);
+        [[UIColor whiteColor] setFill];
+        [bolt fill];
+        CGContextRestoreGState(ctx);
+    }
+
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+
+    gLastPct = pct;
+    gLastCharging = charging;
+    gCachedBatteryImg = img;
+    return img;
+}
+
+static int gLM18StatusBarLastPct = -1;
+static BOOL gLM18StatusBarLastChg = NO;
+
+%hook UIStatusBarBackgroundView
+
+- (void)didMoveToSuperview {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+    self.backgroundColor = [UIColor clearColor];
+}
+
+- (void)layoutSubviews {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+    self.backgroundColor = [UIColor clearColor];
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    %orig(0.0f);
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig(YES);
+}
+
+%end
+
+%hook UIStatusBarBatteryItemView
+
+- (BOOL)updateForNewData:(id)data actions:(int)actions {
+    BOOL origChanged = %orig;
+    BOOL chg = NO;
+    int pct = LM18ReadRawBatteryPercentage(&chg, self);
+    if (pct != gLM18StatusBarLastPct || chg != gLM18StatusBarLastChg) {
+        gLM18StatusBarLastPct = pct;
+        gLM18StatusBarLastChg = chg;
+        return YES;
+    }
+    return origChanged;
+}
+
+- (id)contentsImageForStyle:(int)style {
+    id origImg = %orig;
+    if (origImg && ![origImg isKindOfClass:[UIImage class]]) {
+        return origImg;
+    }
+    BOOL chg = NO;
+    int pct = LM18ReadRawBatteryPercentage(&chg, self);
+    gLM18StatusBarLastPct = pct;
+    gLM18StatusBarLastChg = chg;
+    UIImage *pill = LM18StatusBarBatteryImage(pct, chg);
+    return pill ? pill : origImg;
+}
+
+- (BOOL)_needsAccessoryImage {
+    return NO;
+}
+
+- (CGFloat)extraRightPadding {
+    return 2.0f;
+}
+
+%end
+
 %hook SBAwayDateView
 
 - (void)didMoveToSuperview {
