@@ -2641,15 +2641,15 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
     if (pan.state == UIGestureRecognizerStateChanged) {
         CGFloat dy = MAX(0.0f, -tr.y);
-        CGFloat progress = MIN(1.0f, dy / (h * 0.55f));
-        CGAffineTransform lift = CGAffineTransformMakeTranslation(0.0f, -dy * 0.88f);
-        CGFloat fadeAlpha = MAX(0.25f, 1.0f - progress * 0.65f);
+        CGFloat progress = MIN(1.0f, dy / (h * 0.62f));
+        CGAffineTransform lift = CGAffineTransformMakeTranslation(0.0f, -dy * 0.90f);
+        CGFloat fadeAlpha = MAX(0.35f, 1.0f - progress * 0.50f);
 
         self.lockContainer.transform = lift;
         self.lockContainer.alpha = fadeAlpha;
         if (self.isExpanded) {
             self.expandedOverlay.transform = lift;
-            self.expandedOverlay.alpha = MAX(0.20f, 1.0f - progress * 0.70f);
+            self.expandedOverlay.alpha = MAX(0.28f, 1.0f - progress * 0.55f);
         }
         // Move ALL notification views UP smoothly in lockstep with the Lock Screen!
         NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
@@ -2669,15 +2669,15 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                             (dy >= 125.0f || (vel.y <= -680.0f && dy >= 75.0f));
         if (shouldUnlock) {
             self.isCurtainUnlocking = YES;
-            self.unlockSuppressUntil = CFAbsoluteTimeGetCurrent() + 0.85;
+            self.unlockSuppressUntil = CFAbsoluteTimeGetCurrent() + 1.45;
             self.isScreenAwake = NO;
             [self stopClockTimer];
             [self updateProgressTimerRunning:NO];
             [self.cardView.waveformView setAnimating:NO];
 
-            // Modern iPhone X-18 smooth curtain slide-up off screen + silent unlock!
-            LM18FluidAnimate(0.24, ^{
-                CGAffineTransform offTop = CGAffineTransformMakeTranslation(0.0f, -h);
+            // Extra-gentle, silky iOS 18 curtain slide-up (0.62s smooth deceleration)
+            LM18SmoothAnimate(0.62, ^{
+                CGAffineTransform offTop = CGAffineTransformMakeTranslation(0.0f, -h * 1.04f);
                 self.lockContainer.transform = offTop;
                 self.lockContainer.alpha = 0.0f;
                 if (self.isExpanded) {
@@ -2704,10 +2704,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 }
             });
 
-            // Trigger silent native unlock immediately alongside the curtain glide!
-            [self performSilentNativeUnlock];
+            // Sync native unlock smoothly with the 0.62s curtain glide
+            double unlockDelay = [self isPasscodeEnabledOnDevice] ? 0.20 : 0.34;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(unlockDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self performSilentNativeUnlock];
+            });
         } else {
-            LM18FluidAnimate(0.30, ^{
+            LM18SmoothAnimate(0.48, ^{
                 self.lockContainer.transform = CGAffineTransformIdentity;
                 self.lockContainer.alpha = 1.0f;
                 self.homeBarPill.transform = CGAffineTransformIdentity;
@@ -3563,11 +3566,112 @@ static void LM18StyleNotificationCell(UIView *cell) {
     // Clean stock glossy backgrounds & dividers cleanly at all subview levels
     LM18CleanStockNotificationChromeInView(cell, card, 0);
 
-    // Pad contentView cleanly inside the floating rounded pill & clamp ALL timestamps inside right edge
+    // Shrink BOTH contentView AND its inner bulletin content view to fit inside the rounded pill!
+    // (In iOS 6, SBBulletinCellContentViewBase runs its own layoutSubviews/drawRect AFTER cell
+    //  layoutSubviews using its own bounds.size.width — shrinking it prevents "bây giờ" overflow!)
+    CGFloat innerW = w - 24.0f;
     if (tc) {
-        tc.contentView.frame = CGRectMake(6.0f, 0.0f, w - 12.0f, h);
+        tc.contentView.frame = CGRectMake(8.0f, 0.0f, innerW, h);
+        tc.contentView.clipsToBounds = YES;
+        for (UIView *sub in tc.contentView.subviews) {
+            if (sub == card || sub.tag == 180901 || sub.hidden) continue;
+            if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
+            CGRect sf = sub.frame;
+            if (sf.origin.x + sf.size.width > innerW + 0.5f) {
+                sf.size.width = MAX(60.0f, innerW - sf.origin.x);
+                sub.frame = sf;
+                [sub setNeedsLayout];
+                [sub setNeedsDisplay];
+            }
+        }
+    }
+    for (UIView *sub in cell.subviews) {
+        if (sub == card || sub.tag == 180901 || sub == tc.contentView || sub.hidden) continue;
+        if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
+        CGRect sf = sub.frame;
+        if (sf.origin.x + sf.size.width > (w - 16.0f) + 0.5f) {
+            if (sf.origin.x < 8.0f) sf.origin.x = 8.0f;
+            sf.size.width = MAX(60.0f, (w - 16.0f) - sf.origin.x);
+            sub.frame = sf;
+            [sub setNeedsLayout];
+            [sub setNeedsDisplay];
+        }
     }
     LM18ClampLabelsInsideWidth(cell, w - 24.0f, 0);
+}
+
+static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
+    if (!root || depth > 4) return;
+    if (root.tag == 180901) return;
+
+    NSString *rCls = NSStringFromClass([root class]);
+    if ([root isKindOfClass:[UITableViewCell class]] ||
+        (rCls && [rCls rangeOfString:@"Cell" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+        LM18StyleNotificationCell(root);
+        return;
+    }
+
+    root.backgroundColor = [UIColor clearColor];
+    root.opaque = NO;
+    if (root.layer.mask) {
+        root.layer.mask = nil;
+    }
+
+    if ([root isKindOfClass:[UITableView class]]) {
+        UITableView *tv = (UITableView *)root;
+        tv.backgroundColor = [UIColor clearColor];
+        tv.opaque = NO;
+        tv.separatorStyle = UITableViewCellSeparatorStyleNone;
+        tv.separatorColor = [UIColor clearColor];
+        tv.showsVerticalScrollIndicator = NO;
+        if (tv.backgroundView) {
+            tv.backgroundView.hidden = YES;
+            tv.backgroundView.alpha = 0.0f;
+            tv.backgroundView.backgroundColor = [UIColor clearColor];
+        }
+        if (tv.tableHeaderView) {
+            tv.tableHeaderView.hidden = YES;
+            tv.tableHeaderView.alpha = 0.0f;
+            tv.tableHeaderView.backgroundColor = [UIColor clearColor];
+        }
+        if (tv.tableFooterView) {
+            tv.tableFooterView.hidden = YES;
+            tv.tableFooterView.alpha = 0.0f;
+            tv.tableFooterView.backgroundColor = [UIColor clearColor];
+        }
+    }
+
+    CGFloat maxH = root.bounds.size.height;
+    for (UIView *sub in root.subviews) {
+        if (sub.tag == 180901) continue;
+        NSString *sCls = NSStringFromClass([sub class]);
+        if ([sub isKindOfClass:[UITableViewCell class]] ||
+            (sCls && [sCls rangeOfString:@"Cell" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+            LM18StyleNotificationCell(sub);
+            continue;
+        }
+        BOOL isBlackChrome = [sub isKindOfClass:[UIImageView class]] ||
+            (sCls && ([sCls rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                      [sCls rangeOfString:@"Shadow" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                      [sCls rangeOfString:@"Mask" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                      [sCls rangeOfString:@"Fade" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                      [sCls rangeOfString:@"Gloss" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                      [sCls rangeOfString:@"Gradient" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                      [sCls rangeOfString:@"Separator" options:NSCaseInsensitiveSearch].location != NSNotFound));
+        if (isBlackChrome) {
+            sub.hidden = YES;
+            sub.alpha = 0.0f;
+            continue;
+        }
+        if (depth <= 1 && maxH > 40.0f) {
+            CGRect sf = sub.frame;
+            if (sf.origin.y + sf.size.height > maxH + 1.0f && maxH > sf.origin.y + 32.0f) {
+                sf.size.height = maxH - sf.origin.y;
+                sub.frame = sf;
+            }
+        }
+        LM18CleanBulletinListHierarchy(sub, depth + 1);
+    }
 }
 
 %hook SBAwayListItemCell
@@ -3640,60 +3744,11 @@ static void LM18StyleNotificationCell(UIView *cell) {
 - (void)layoutSubviews {
     %orig;
     self.backgroundColor = [UIColor clearColor];
+    self.opaque = NO;
     LM18LockController *ctrl = [LM18LockController sharedController];
     if (!ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
         self.clipsToBounds = YES;
-        CGFloat maxH = self.bounds.size.height;
-        for (UIView *sub in self.subviews) {
-            NSString *subCls = NSStringFromClass([sub class]);
-            if ([sub isKindOfClass:[UIImageView class]] ||
-                (subCls && ([subCls rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                            [subCls rangeOfString:@"Gloss" options:NSCaseInsensitiveSearch].location != NSNotFound))) {
-                sub.hidden = YES;
-                sub.alpha = 0.0f;
-                continue;
-            }
-            sub.backgroundColor = [UIColor clearColor];
-            CGRect sf = sub.frame;
-            if (sf.origin.y + sf.size.height > maxH + 1.0f && maxH > sf.origin.y + 32.0f) {
-                sf.size.height = maxH - sf.origin.y;
-                sub.frame = sf;
-            }
-            if ([sub isKindOfClass:[UITableView class]]) {
-                UITableView *tv = (UITableView *)sub;
-                tv.backgroundColor = [UIColor clearColor];
-                tv.separatorStyle = UITableViewCellSeparatorStyleNone;
-                tv.separatorColor = [UIColor clearColor];
-            }
-            if ([sub isKindOfClass:[UITableViewCell class]] ||
-                (subCls && [subCls rangeOfString:@"Cell" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-                LM18StyleNotificationCell(sub);
-            }
-            for (UIView *sub2 in sub.subviews) {
-                NSString *sub2Cls = NSStringFromClass([sub2 class]);
-                if ([sub2 isKindOfClass:[UITableViewCell class]] ||
-                    (sub2Cls && [sub2Cls rangeOfString:@"Cell" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-                    LM18StyleNotificationCell(sub2);
-                } else if (([sub2 isKindOfClass:[UIImageView class]] && sub2.bounds.size.width > 60.0f) ||
-                           (sub2Cls && [sub2Cls rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-                    sub2.hidden = YES;
-                    sub2.alpha = 0.0f;
-                } else if ([sub2 isKindOfClass:[UITableView class]] || [sub2 isKindOfClass:[UIScrollView class]]) {
-                    sub2.backgroundColor = [UIColor clearColor];
-                    if ([sub2 isKindOfClass:[UITableView class]]) {
-                        UITableView *tv2 = (UITableView *)sub2;
-                        tv2.separatorStyle = UITableViewCellSeparatorStyleNone;
-                        tv2.separatorColor = [UIColor clearColor];
-                    }
-                    CGRect sf2 = sub2.frame;
-                    CGFloat maxH2 = sub.bounds.size.height;
-                    if (sf2.origin.y + sf2.size.height > maxH2 + 1.0f && maxH2 > sf2.origin.y + 32.0f) {
-                        sf2.size.height = maxH2 - sf2.origin.y;
-                        sub2.frame = sf2;
-                    }
-                }
-            }
-        }
+        LM18CleanBulletinListHierarchy(self, 0);
     }
 }
 
@@ -3724,6 +3779,16 @@ static void LM18StyleNotificationCell(UIView *cell) {
 - (void)observer:(id)observer modifyBulletin:(id)bulletin {
     %orig;
     [[LM18LockController sharedController] handleBulletinLayoutChanged];
+}
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    %orig;
+    if (scrollView) {
+        LM18CleanBulletinListHierarchy(scrollView, 0);
+        if (scrollView.superview) {
+            LM18CleanBulletinListHierarchy(scrollView.superview, 0);
+        }
+    }
 }
 
 %end
