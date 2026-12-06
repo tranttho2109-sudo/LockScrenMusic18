@@ -156,12 +156,15 @@
 - (NSString *)temperature;
 - (int)conditionCode;
 - (NSArray *)dayForecasts;
+- (void)setAutoUpdate:(BOOL)autoUpdate;
+- (void)update;
 @end
 
 @interface LM18WeatherPreferences : NSObject
 + (id)sharedPreferences;
 - (LM18WeatherCity *)localWeatherCity;
 - (NSArray *)loadSavedCities;
+- (LM18WeatherCity *)loadSavedCityAtIndex:(int)index;
 @end
 
 static BOOL gLM18SuppressUnlockSound = NO;
@@ -247,84 +250,205 @@ static NSString *LM18FormatTime(double seconds, BOOL negative) {
 }
 
 // ============================================================================
-// Weather.framework Safe Snapshot Reader
+// Weather.framework + com.apple.weather.plist Live Reader (WeatherX compatible)
 // ============================================================================
-static BOOL LM18ReadWeatherData(NSString **outTemp, NSString **outHigh, NSString **outLow, int *outCondCode) {
-    static BOOL triedDlopen = NO;
-    if (!triedDlopen) {
-        triedDlopen = YES;
-        dlopen("/System/Library/PrivateFrameworks/Weather.framework/Weather", RTLD_LAZY);
+static LM18WeatherCity *gLM18TrackedCity = nil;
+static CFAbsoluteTime gLM18LastWeatherUpdateReq = 0.0;
+
+static NSInteger LM18NormalizeCelsius(NSInteger raw) {
+    if (raw > 55) {
+        return (NSInteger)lround(((double)raw - 32.0) * 5.0 / 9.0);
     }
-    Class prefsCls = NSClassFromString(@"WeatherPreferences");
-    if (!prefsCls || ![prefsCls respondsToSelector:@selector(sharedPreferences)]) return NO;
+    return raw;
+}
 
-    @try {
-        LM18WeatherPreferences *prefs = [prefsCls sharedPreferences];
-        if (!prefs) return NO;
+static BOOL LM18ExtractFromCityDict(NSDictionary *dict, NSString **outTemp, NSString **outHigh, NSString **outLow, int *outCondCode) {
+    if (![dict isKindOfClass:[NSDictionary class]]) return NO;
+    id rawTempObj = [dict objectForKey:@"Temperature"];
+    if (!rawTempObj) rawTempObj = [dict objectForKey:@"temperature"];
+    if (!rawTempObj) rawTempObj = [dict objectForKey:@"temp"];
 
-        LM18WeatherCity *city = nil;
-        if ([prefs respondsToSelector:@selector(localWeatherCity)]) {
-            city = [prefs localWeatherCity];
-        }
-        NSString *rawTemp = (city && [city respondsToSelector:@selector(temperature)]) ? [city temperature] : nil;
-        if (rawTemp.length == 0 && [prefs respondsToSelector:@selector(loadSavedCities)]) {
-            NSArray *cities = [prefs loadSavedCities];
-            for (id c in cities) {
-                if ([c respondsToSelector:@selector(temperature)]) {
-                    NSString *t = [c temperature];
-                    if (t.length > 0) {
-                        city = (LM18WeatherCity *)c;
-                        rawTemp = t;
-                        break;
-                    }
-                }
+    NSString *rawTemp = nil;
+    if ([rawTempObj isKindOfClass:[NSString class]]) {
+        rawTemp = (NSString *)rawTempObj;
+    } else if ([rawTempObj isKindOfClass:[NSNumber class]]) {
+        rawTemp = [(NSNumber *)rawTempObj stringValue];
+    }
+    if (rawTemp.length == 0) return NO;
+
+    NSInteger tInt = [rawTemp integerValue];
+    if (tInt == 0 && ![rawTemp hasPrefix:@"0"]) return NO;
+    tInt = LM18NormalizeCelsius(tInt);
+    if (outTemp) *outTemp = [NSString stringWithFormat:@"%ld\u00b0", (long)tInt];
+
+    int code = 26;
+    id codeObj = [dict objectForKey:@"ConditionCode"];
+    if (!codeObj) codeObj = [dict objectForKey:@"conditionCode"];
+    if (!codeObj) codeObj = [dict objectForKey:@"BigIcon"];
+    if (!codeObj) codeObj = [dict objectForKey:@"Icon"];
+    if ([codeObj respondsToSelector:@selector(intValue)]) {
+        code = [codeObj intValue];
+    }
+    if (outCondCode) *outCondCode = code;
+
+    NSString *hiStr = nil;
+    NSString *loStr = nil;
+    id daysObj = [dict objectForKey:@"DayForecasts"];
+    if (!daysObj) daysObj = [dict objectForKey:@"dayForecasts"];
+    if ([daysObj isKindOfClass:[NSArray class]] && [(NSArray *)daysObj count] > 0) {
+        id first = [(NSArray *)daysObj objectAtIndex:0];
+        if ([first isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *fd = (NSDictionary *)first;
+            id hObj = [fd objectForKey:@"High"];
+            if (!hObj) hObj = [fd objectForKey:@"high"];
+            id lObj = [fd objectForKey:@"Low"];
+            if (!lObj) lObj = [fd objectForKey:@"low"];
+            if (hObj && [hObj respondsToSelector:@selector(integerValue)]) {
+                hiStr = [NSString stringWithFormat:@"%ld\u00b0", (long)LM18NormalizeCelsius([hObj integerValue])];
+            }
+            if (lObj && [lObj respondsToSelector:@selector(integerValue)]) {
+                loStr = [NSString stringWithFormat:@"%ld\u00b0", (long)LM18NormalizeCelsius([lObj integerValue])];
             }
         }
-        if (!city || rawTemp.length == 0) return NO;
+    }
+    if (outHigh) *outHigh = hiStr;
+    if (outLow) *outLow = loStr;
+    return YES;
+}
 
-        NSInteger tempInt = [rawTemp integerValue];
-        if (tempInt == 0 && ![rawTemp hasPrefix:@"0"]) return NO;
-        if (tempInt > 55) {
-            tempInt = (NSInteger)lround(((double)tempInt - 32.0) * 5.0 / 9.0);
+static BOOL LM18ExtractFromCityObj(LM18WeatherCity *city, NSString **outTemp, NSString **outHigh, NSString **outLow, int *outCondCode) {
+    if (!city) return NO;
+    NSString *rawTemp = nil;
+    @try {
+        if ([city respondsToSelector:@selector(temperature)]) {
+            id t = [city temperature];
+            if ([t isKindOfClass:[NSString class]]) rawTemp = (NSString *)t;
+            else if ([t isKindOfClass:[NSNumber class]]) rawTemp = [(NSNumber *)t stringValue];
         }
-        if (outTemp) *outTemp = [NSString stringWithFormat:@"%ld\u00b0", (long)tempInt];
+        if (rawTemp.length == 0) {
+            id t = [city valueForKey:@"_temperature"];
+            if ([t isKindOfClass:[NSString class]]) rawTemp = (NSString *)t;
+            else if ([t isKindOfClass:[NSNumber class]]) rawTemp = [(NSNumber *)t stringValue];
+        }
+    } @catch (NSException *e) {
+    }
+    if (rawTemp.length == 0) return NO;
 
-        int code = 26;
+    NSInteger tempInt = [rawTemp integerValue];
+    if (tempInt == 0 && ![rawTemp hasPrefix:@"0"]) return NO;
+    tempInt = LM18NormalizeCelsius(tempInt);
+    if (outTemp) *outTemp = [NSString stringWithFormat:@"%ld\u00b0", (long)tempInt];
+
+    int code = 26;
+    @try {
         if ([city respondsToSelector:@selector(conditionCode)]) {
             code = [city conditionCode];
         }
-        if (outCondCode) *outCondCode = code;
+    } @catch (NSException *e) {
+    }
+    if (outCondCode) *outCondCode = code;
 
-        NSString *hiStr = nil;
-        NSString *loStr = nil;
+    NSString *hiStr = nil;
+    NSString *loStr = nil;
+    @try {
         if ([city respondsToSelector:@selector(dayForecasts)]) {
             NSArray *days = [city dayForecasts];
             if (days && days.count > 0) {
                 LM18WeatherDayForecast *today = [days objectAtIndex:0];
                 if ([today respondsToSelector:@selector(high)]) {
                     NSString *h = [today high];
-                    if (h.length > 0) {
-                        NSInteger hv = [h integerValue];
-                        if (hv > 55) hv = (NSInteger)lround(((double)hv - 32.0) * 5.0 / 9.0);
-                        hiStr = [NSString stringWithFormat:@"%ld\u00b0", (long)hv];
-                    }
+                    if (h.length > 0) hiStr = [NSString stringWithFormat:@"%ld\u00b0", (long)LM18NormalizeCelsius([h integerValue])];
                 }
                 if ([today respondsToSelector:@selector(low)]) {
                     NSString *l = [today low];
-                    if (l.length > 0) {
-                        NSInteger lv = [l integerValue];
-                        if (lv > 55) lv = (NSInteger)lround(((double)lv - 32.0) * 5.0 / 9.0);
-                        loStr = [NSString stringWithFormat:@"%ld\u00b0", (long)lv];
+                    if (l.length > 0) loStr = [NSString stringWithFormat:@"%ld\u00b0", (long)LM18NormalizeCelsius([l integerValue])];
+                }
+            }
+        }
+    } @catch (NSException *e) {
+    }
+    if (outHigh) *outHigh = hiStr;
+    if (outLow) *outLow = loStr;
+    return YES;
+}
+
+static BOOL LM18ReadWeatherData(NSString **outTemp, NSString **outHigh, NSString **outLow, int *outCondCode) {
+    static BOOL triedDlopen = NO;
+    if (!triedDlopen) {
+        triedDlopen = YES;
+        dlopen("/System/Library/PrivateFrameworks/Weather.framework/Weather", RTLD_LAZY);
+    }
+
+    // 1. Ensure tracked Weather.framework City exists & refresh periodically (triggers WeatherX!)
+    Class prefsCls = NSClassFromString(@"WeatherPreferences");
+    if (prefsCls && [prefsCls respondsToSelector:@selector(sharedPreferences)]) {
+        @try {
+            LM18WeatherPreferences *prefs = [prefsCls sharedPreferences];
+            if (prefs && !gLM18TrackedCity) {
+                LM18WeatherCity *c = nil;
+                if ([prefs respondsToSelector:@selector(localWeatherCity)]) {
+                    c = [prefs localWeatherCity];
+                }
+                if (!c && [prefs respondsToSelector:@selector(loadSavedCities)]) {
+                    NSArray *cities = [prefs loadSavedCities];
+                    if (cities && cities.count > 0) c = [cities objectAtIndex:0];
+                }
+                if (!c && [prefs respondsToSelector:@selector(loadSavedCityAtIndex:)]) {
+                    c = [prefs loadSavedCityAtIndex:0];
+                }
+                gLM18TrackedCity = c;
+            }
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (gLM18TrackedCity && (now - gLM18LastWeatherUpdateReq > 900.0)) {
+                gLM18LastWeatherUpdateReq = now;
+                if ([gLM18TrackedCity respondsToSelector:@selector(setAutoUpdate:)]) {
+                    [gLM18TrackedCity setAutoUpdate:YES];
+                }
+                if ([gLM18TrackedCity respondsToSelector:@selector(update)]) {
+                    [gLM18TrackedCity update];
+                }
+            }
+            if (gLM18TrackedCity && LM18ExtractFromCityObj(gLM18TrackedCity, outTemp, outHigh, outLow, outCondCode)) {
+                return YES;
+            }
+            if (prefs && [prefs respondsToSelector:@selector(loadSavedCities)]) {
+                NSArray *cities = [prefs loadSavedCities];
+                for (id c in cities) {
+                    if (LM18ExtractFromCityObj((LM18WeatherCity *)c, outTemp, outHigh, outLow, outCondCode)) {
+                        gLM18TrackedCity = (LM18WeatherCity *)c;
+                        return YES;
+                    }
+                }
+            }
+        } @catch (NSException *e) {
+        }
+    }
+
+    // 2. Fallback: direct disk read from com.apple.weather.plist (instant right after Respring!)
+    @try {
+        NSDictionary *plist = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Preferences/com.apple.weather.plist"];
+        if (plist) {
+            id localW = [plist objectForKey:@"LocalWeather"];
+            if ([localW isKindOfClass:[NSDictionary class]]) {
+                if (LM18ExtractFromCityDict((NSDictionary *)localW, outTemp, outHigh, outLow, outCondCode)) {
+                    return YES;
+                }
+            }
+            id cities = [plist objectForKey:@"Cities"];
+            if ([cities isKindOfClass:[NSArray class]]) {
+                for (id item in (NSArray *)cities) {
+                    if ([item isKindOfClass:[NSDictionary class]]) {
+                        if (LM18ExtractFromCityDict((NSDictionary *)item, outTemp, outHigh, outLow, outCondCode)) {
+                            return YES;
+                        }
                     }
                 }
             }
         }
-        if (outHigh) *outHigh = hiStr;
-        if (outLow) *outLow = loStr;
-        return YES;
     } @catch (NSException *e) {
-        return NO;
     }
+
+    return NO;
 }
 
 // ============================================================================
@@ -1247,18 +1371,18 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
         self.hiLoTopLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.hiLoTopLabel.backgroundColor = [UIColor clearColor];
-        self.hiLoTopLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.96f];
+        self.hiLoTopLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.98f];
         self.hiLoTopLabel.textAlignment = NSTextAlignmentCenter;
-        self.hiLoTopLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:10.5f];
-        if (!self.hiLoTopLabel.font) self.hiLoTopLabel.font = [UIFont boldSystemFontOfSize:10.5f];
+        self.hiLoTopLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:14.0f];
+        if (!self.hiLoTopLabel.font) self.hiLoTopLabel.font = [UIFont boldSystemFontOfSize:14.0f];
         [self.hiLoCircle addSubview:self.hiLoTopLabel];
 
         self.hiLoBotLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.hiLoBotLabel.backgroundColor = [UIColor clearColor];
-        self.hiLoBotLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.82f];
+        self.hiLoBotLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.78f];
         self.hiLoBotLabel.textAlignment = NSTextAlignmentCenter;
-        self.hiLoBotLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:9.5f];
-        if (!self.hiLoBotLabel.font) self.hiLoBotLabel.font = [UIFont systemFontOfSize:9.5f];
+        self.hiLoBotLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:8.5f];
+        if (!self.hiLoBotLabel.font) self.hiLoBotLabel.font = [UIFont systemFontOfSize:8.5f];
         [self.hiLoCircle addSubview:self.hiLoBotLabel];
 
         [self refreshWidgets];
@@ -1290,8 +1414,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
     self.hiLoCircle.frame = CGRectMake(rightCircX, 0.0f, circD, circD);
     self.hiLoCircle.layer.cornerRadius = circD * 0.5f;
-    self.hiLoTopLabel.frame = CGRectMake(2.0f, 8.0f, circD - 4.0f, 13.0f);
-    self.hiLoBotLabel.frame = CGRectMake(2.0f, 22.0f, circD - 4.0f, 13.0f);
+    self.hiLoTopLabel.frame = CGRectMake(2.0f, 7.0f, circD - 4.0f, 17.0f);
+    self.hiLoBotLabel.frame = CGRectMake(2.0f, 25.0f, circD - 4.0f, 12.0f);
 
     [self updateBatteryBarFill];
 }
@@ -1354,35 +1478,53 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     }
     [self updateBatteryBarFill];
 
+    NSCalendar *cal = [NSCalendar currentCalendar];
+    NSDateComponents *c = [cal components:(NSWeekdayCalendarUnit | NSDayCalendarUnit | NSMonthCalendarUnit) fromDate:[NSDate date]];
+    NSArray *shortDays = LM18IsVietnamese()
+        ? [NSArray arrayWithObjects:@"CN", @"T2", @"T3", @"T4", @"T5", @"T6", @"T7", nil]
+        : [NSArray arrayWithObjects:@"SUN", @"MON", @"TUE", @"WED", @"THU", @"FRI", @"SAT", nil];
+    NSInteger wd = c.weekday - 1;
+    NSString *wdShort = (wd >= 0 && wd < (NSInteger)shortDays.count) ? [shortDays objectAtIndex:(NSUInteger)wd] : @"";
+
     NSString *tempStr = nil;
     NSString *hiStr = nil;
     NSString *loStr = nil;
     int condCode = 26;
-    if (LM18ReadWeatherData(&tempStr, &hiStr, &loStr, &condCode)) {
-        self.weatherIcon.hidden = NO;
-        self.weatherIcon.image = LM18WeatherIconForCode(condCode);
-        self.weatherTempLabel.text = tempStr;
+    BOOL gotWeather = LM18ReadWeatherData(&tempStr, &hiStr, &loStr, &condCode);
+
+    // Circle 1: Live Weather Icon + Day of Week (matches reference "TH 4" + cloud/rain icon!)
+    self.weatherIcon.hidden = NO;
+    self.weatherIcon.image = LM18WeatherIconForCode(condCode);
+    self.weatherTempLabel.text = wdShort;
+
+    // Circle 2: Live Temperature (prominent) + High/Low underneath!
+    if (gotWeather && tempStr.length > 0) {
+        self.hiLoTopLabel.text = tempStr;
         if (hiStr.length > 0 && loStr.length > 0) {
-            self.hiLoTopLabel.text = [NSString stringWithFormat:@"C:%@", hiStr];
-            self.hiLoBotLabel.text = [NSString stringWithFormat:@"T:%@", loStr];
+            self.hiLoBotLabel.text = [NSString stringWithFormat:@"%@/%@", hiStr, loStr];
         } else {
-            self.hiLoTopLabel.text = tempStr;
-            self.hiLoBotLabel.text = LM18IsVietnamese() ? @"H\u00f4m nay" : @"Today";
+            self.hiLoBotLabel.text = @"\u00b0C";
         }
     } else {
-        NSCalendar *cal = [NSCalendar currentCalendar];
-        NSDateComponents *c = [cal components:(NSWeekdayCalendarUnit | NSDayCalendarUnit | NSMonthCalendarUnit) fromDate:[NSDate date]];
-        NSArray *shortDays = LM18IsVietnamese()
-            ? [NSArray arrayWithObjects:@"CN", @"T2", @"T3", @"T4", @"T5", @"T6", @"T7", nil]
-            : [NSArray arrayWithObjects:@"SUN", @"MON", @"TUE", @"WED", @"THU", @"FRI", @"SAT", nil];
-        NSInteger wd = c.weekday - 1;
-        NSString *wdShort = (wd >= 0 && wd < (NSInteger)shortDays.count) ? [shortDays objectAtIndex:(NSUInteger)wd] : @"";
-
-        self.weatherIcon.hidden = NO;
-        self.weatherIcon.image = LM18WeatherIconForCode(26);
-        self.weatherTempLabel.text = wdShort;
-        self.hiLoTopLabel.text = [NSString stringWithFormat:@"%ld", (long)c.day];
-        self.hiLoBotLabel.text = [NSString stringWithFormat:@"TH %ld", (long)c.month];
+        self.hiLoTopLabel.text = @"--\u00b0";
+        self.hiLoBotLabel.text = @"\u00b0C";
+        // Retry briefly in case Weather.framework just triggered an async WeatherX update
+        __weak LM18WidgetsRowView *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            LM18WidgetsRowView *ss = weakSelf;
+            if (!ss) return;
+            NSString *t2 = nil;
+            NSString *h2 = nil;
+            NSString *l2 = nil;
+            int cc2 = 26;
+            if (LM18ReadWeatherData(&t2, &h2, &l2, &cc2) && t2.length > 0) {
+                ss.weatherIcon.image = LM18WeatherIconForCode(cc2);
+                ss.hiLoTopLabel.text = t2;
+                ss.hiLoBotLabel.text = (h2.length > 0 && l2.length > 0)
+                    ? [NSString stringWithFormat:@"%@/%@", h2, l2]
+                    : @"\u00b0C";
+            }
+        });
     }
 }
 
@@ -3460,8 +3602,9 @@ static void LM18StyleNotificationCell(UITableViewCell *cell) {
 
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) {
-        [[LM18LockController sharedController] attachToAwayView:self];
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if (self.window && ![ctrl isUnlockSuppressed]) {
+        [ctrl attachToAwayView:self];
     }
 }
 
@@ -3545,19 +3688,25 @@ static void LM18StyleNotificationCell(UITableViewCell *cell) {
 
 - (void)undimScreen {
     %orig;
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if ([ctrl isUnlockSuppressed]) return;
+    if ([self respondsToSelector:@selector(isLocked)] && ![self isLocked]) return;
     SBAwayView *av = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
     if (av) {
-        [[LM18LockController sharedController] attachToAwayView:av];
+        [ctrl attachToAwayView:av];
     }
-    [[LM18LockController sharedController] handleScreenWake];
+    [ctrl handleScreenWake];
 }
 
 - (void)dimScreen:(BOOL)dim {
     %orig;
+    LM18LockController *ctrl = [LM18LockController sharedController];
     if (dim) {
-        [[LM18LockController sharedController] handleScreenDim];
+        [ctrl handleScreenDim];
     } else {
-        [[LM18LockController sharedController] handleScreenWake];
+        if ([ctrl isUnlockSuppressed]) return;
+        if ([self respondsToSelector:@selector(isLocked)] && ![self isLocked]) return;
+        [ctrl handleScreenWake];
     }
 }
 
