@@ -53,9 +53,14 @@
 - (void)showChargingView;
 - (void)updateChargingView;
 - (void)setShowingChargingView:(BOOL)showing;
+- (void)lockBarUnlocked:(id)lockBar;
 @end
 
-@interface SBAwayLockBar : UIView
+@interface TPBottomLockBar : UIView
+- (void)unlock;
+@end
+
+@interface SBAwayLockBar : TPBottomLockBar
 - (void)unlock;
 @end
 
@@ -98,9 +103,12 @@
 - (void)dimScreen:(BOOL)dim;
 - (void)restartDimTimer:(float)duration;
 - (void)unlockWithSound:(BOOL)sound;
+- (void)unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock;
 - (void)unlockWithSound:(BOOL)sound alertDisplay:(id)alert;
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock;
+- (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockType:(int)type;
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockSource:(int)source;
+- (void)attemptUnlock;
 - (void)_finishedUnlockAttemptWithStatus:(BOOL)status;
 - (void)enableLockScreenBundleWithName:(NSString *)name activationContext:(id)ctx;
 - (void)activatePluginWithName:(NSString *)name;
@@ -132,6 +140,20 @@ static void LM18FluidAnimate(NSTimeInterval duration,
     [CATransaction begin];
     [CATransaction setAnimationTimingFunction:
         [CAMediaTimingFunction functionWithControlPoints:0.20f :0.96f :0.30f :1.0f]];
+    [UIView animateWithDuration:duration
+                          delay:0.0
+                        options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:animations
+                     completion:completion];
+    [CATransaction commit];
+}
+
+static void LM18SmoothAnimate(NSTimeInterval duration,
+                              void (^animations)(void),
+                              void (^completion)(BOOL finished)) {
+    [CATransaction begin];
+    [CATransaction setAnimationTimingFunction:
+        [CAMediaTimingFunction functionWithControlPoints:0.25f :0.90f :0.35f :1.0f]];
     [UIView animateWithDuration:duration
                           delay:0.0
                         options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
@@ -1097,7 +1119,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         apply();
         return;
     }
-    LM18FluidAnimate(0.30, apply, nil);
+    LM18SmoothAnimate(expanded ? 0.46 : 0.42, apply, nil);
 }
 
 - (void)updateBackdropImage:(UIImage *)blurredWallpaper screenBounds:(CGRect)screenBounds {
@@ -1305,6 +1327,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @property (nonatomic, assign) CGFloat currentLockBarTopY;
 @property (nonatomic, assign) CGFloat detectedTopBarBottom;
 @property (nonatomic, strong) NSTimer *progressTimer;
+@property (nonatomic, strong) NSTimer *pendingHideTimer;
+@property (nonatomic, assign) CFAbsoluteTime trackChangeGraceUntil;
 @property (nonatomic, strong) UIImage *cachedWallpaperBlur;
 @property (nonatomic, copy) NSString *lastTrackKey;
 @property (nonatomic, copy) NSString *currentTrackTitle;
@@ -1880,6 +1904,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     BOOL shouldShow = (hasTrack || isPlaying || self.forceShowCard);
 
     if (shouldShow) {
+        [self.pendingHideTimer invalidate];
+        self.pendingHideTimer = nil;
         [self hideStockNowPlayingArtInAwayView:self.awayView];
         [self captureWallpaperBackdropIfNeeded:NO];
 
@@ -1910,11 +1936,26 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             self.cachedArtBlur = artImg ? LM18BlurredImageFromImage(artImg, [UIScreen mainScreen].bounds.size) : nil;
             [self.cardView updateTitle:title artist:artist artwork:artImg];
 
-            if (self.expandedArtView) {
-                self.expandedArtView.image = artImg ? artImg : LM18PlaceholderArtworkImage();
-            }
-            if (self.expandedBackdropView) {
-                self.expandedBackdropView.image = self.cachedArtBlur ? self.cachedArtBlur : self.cachedWallpaperBlur;
+            UIImage *newBigArt = artImg ? artImg : LM18PlaceholderArtworkImage();
+            UIImage *newBigBg = self.cachedArtBlur ? self.cachedArtBlur : self.cachedWallpaperBlur;
+            if (self.isExpanded && self.expandedArtView) {
+                [UIView transitionWithView:self.expandedArtView
+                                  duration:0.28
+                                   options:(UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction)
+                                animations:^{
+                    self.expandedArtView.image = newBigArt;
+                } completion:nil];
+                if (self.expandedBackdropView) {
+                    [UIView transitionWithView:self.expandedBackdropView
+                                      duration:0.32
+                                       options:(UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction)
+                                    animations:^{
+                        self.expandedBackdropView.image = newBigBg;
+                    } completion:nil];
+                }
+            } else {
+                if (self.expandedArtView) self.expandedArtView.image = newBigArt;
+                if (self.expandedBackdropView) self.expandedBackdropView.image = newBigBg;
             }
             if (self.isExpanded && self.cachedArtBlur && self.awayView) {
                 CGRect sb = self.awayView.bounds;
@@ -1928,13 +1969,49 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         [self setCardVisible:YES animated:animated];
         [self updateProgressTimerRunning:(isPlaying && self.isScreenAwake)];
     } else {
-        if (self.isExpanded) {
-            [self setExpanded:NO animated:animated];
+        // When skipping tracks (or auto-advancing), iOS 6 briefly clears nowPlayingInfo!
+        // Debounce hiding & collapsing Expanded Mode so track switches stay smoothly expanded.
+        NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+        if (self.cardVisible || self.isExpanded) {
+            NSTimeInterval delay = (now < self.trackChangeGraceUntil) ? 1.25 : 0.85;
+            if (!self.pendingHideTimer) {
+                self.pendingHideTimer = [NSTimer scheduledTimerWithTimeInterval:delay
+                                                                         target:self
+                                                                       selector:@selector(onPendingHideTimerFired)
+                                                                       userInfo:nil
+                                                                        repeats:NO];
+            }
+            return;
         }
-        [self.cardView updateIsPlaying:NO waveformAllowed:NO];
-        [self setCardVisible:NO animated:animated];
-        [self updateProgressTimerRunning:NO];
+        [self performActualHideAnimated:animated];
     }
+}
+
+- (void)onPendingHideTimerFired {
+    [self.pendingHideTimer invalidate];
+    self.pendingHideTimer = nil;
+    if (self.isUnlocking) return;
+
+    SBMediaController *mc = [self mediaController];
+    BOOL isPlaying = (mc && [mc respondsToSelector:@selector(isPlaying)]) ? [mc isPlaying] : NO;
+    BOOL hasTrack = (mc && [mc respondsToSelector:@selector(hasTrack)]) ? [mc hasTrack] : NO;
+    MPMusicPlayerController *ipod = [MPMusicPlayerController iPodMusicPlayer];
+    if (!hasTrack && ipod && ipod.nowPlayingItem != nil) hasTrack = YES;
+
+    if (hasTrack || isPlaying || self.forceShowCard) {
+        [self refreshNowPlayingAnimated:NO];
+    } else {
+        [self performActualHideAnimated:YES];
+    }
+}
+
+- (void)performActualHideAnimated:(BOOL)animated {
+    if (self.isExpanded) {
+        [self setExpanded:NO animated:animated];
+    }
+    [self.cardView updateIsPlaying:NO waveformAllowed:NO];
+    [self setCardVisible:NO animated:animated];
+    [self updateProgressTimerRunning:NO];
 }
 
 - (void)setCardVisible:(BOOL)visible animated:(BOOL)animated {
@@ -2021,8 +2098,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             return;
         }
         self.expandedOverlay.alpha = 0.0f;
-        self.expandedArtShadow.transform = CGAffineTransformMakeScale(0.72f, 0.72f);
-        LM18FluidAnimate(0.32, ^{
+        self.expandedArtShadow.transform = CGAffineTransformConcat(
+            CGAffineTransformMakeScale(0.76f, 0.76f),
+            CGAffineTransformMakeTranslation(0.0f, 28.0f));
+        LM18SmoothAnimate(0.48, ^{
             self.expandedOverlay.alpha = 1.0f;
             self.expandedArtShadow.transform = CGAffineTransformIdentity;
         }, nil);
@@ -2037,9 +2116,11 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             self.expandedArtShadow.transform = CGAffineTransformIdentity;
             return;
         }
-        LM18FluidAnimate(0.26, ^{
+        LM18SmoothAnimate(0.44, ^{
             self.expandedOverlay.alpha = 0.0f;
-            self.expandedArtShadow.transform = CGAffineTransformMakeScale(0.78f, 0.78f);
+            self.expandedArtShadow.transform = CGAffineTransformConcat(
+                CGAffineTransformMakeScale(0.78f, 0.78f),
+                CGAffineTransformMakeTranslation(0.0f, 26.0f));
         }, ^(BOOL finished) {
             if (!self.isExpanded) {
                 self.expandedOverlay.hidden = YES;
@@ -2076,43 +2157,25 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.isUnlocking = YES;
     self.isScreenAwake = NO;
     self.forceShowCard = NO;
+    [self.pendingHideTimer invalidate];
+    self.pendingHideTimer = nil;
     [self updateProgressTimerRunning:NO];
     [self.cardView.waveformView setAnimating:NO];
     [self.cardView hideVolumeBarAnimated:NO];
 
-    if (!self.cardView || self.cardView.hidden) {
-        if (self.expandedOverlay) {
-            self.expandedOverlay.alpha = 0.0f;
-            self.expandedOverlay.hidden = YES;
-            self.isExpanded = NO;
-        }
-        return;
+    // Disappear IMMEDIATELY on unlock so the card never lingers over the unlocking animation
+    [self.cardView.layer removeAllAnimations];
+    self.cardView.alpha = 0.0f;
+    self.cardView.hidden = YES;
+    self.cardVisible = NO;
+    self.cardView.transform = CGAffineTransformIdentity;
+    [self.cardView setExpandedMode:NO animated:NO];
+    if (self.expandedOverlay) {
+        [self.expandedOverlay.layer removeAllAnimations];
+        self.expandedOverlay.alpha = 0.0f;
+        self.expandedOverlay.hidden = YES;
+        self.isExpanded = NO;
     }
-
-    // Slide down & fade out right in sync with iOS 6 lockBar unlock animation
-    [UIView animateWithDuration:0.16
-                          delay:0.0
-                        options:(UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState)
-                     animations:^{
-        self.cardView.alpha = 0.0f;
-        self.cardView.transform = CGAffineTransformConcat(
-            CGAffineTransformMakeScale(0.94f, 0.94f),
-            CGAffineTransformMakeTranslation(0.0f, 110.0f));
-        if (self.expandedOverlay) {
-            self.expandedOverlay.alpha = 0.0f;
-        }
-    } completion:^(BOOL finished) {
-        if (self.isUnlocking) {
-            self.cardView.hidden = YES;
-            self.cardVisible = NO;
-            self.cardView.transform = CGAffineTransformIdentity;
-            [self.cardView setExpandedMode:NO animated:NO];
-            if (self.expandedOverlay) {
-                self.expandedOverlay.hidden = YES;
-                self.isExpanded = NO;
-            }
-        }
-    }];
 }
 
 - (void)handleUnlockCancelled {
@@ -2165,18 +2228,20 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)cardDidTapPrev:(LM18NowPlayingCardView *)card {
+    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.5;
     SBMediaController *mc = [self mediaController];
     if (mc && [mc respondsToSelector:@selector(changeTrack:)]) {
         [mc changeTrack:-1];
     } else {
         [[MPMusicPlayerController iPodMusicPlayer] skipToPreviousItem];
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self refreshNowPlayingAnimated:NO];
     });
 }
 
 - (void)cardDidTapPlayPause:(LM18NowPlayingCardView *)card {
+    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.0;
     SBMediaController *mc = [self mediaController];
     if (mc && [mc respondsToSelector:@selector(togglePlayPause)]) {
         [mc togglePlayPause];
@@ -2194,13 +2259,14 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)cardDidTapNext:(LM18NowPlayingCardView *)card {
+    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.5;
     SBMediaController *mc = [self mediaController];
     if (mc && [mc respondsToSelector:@selector(changeTrack:)]) {
         [mc changeTrack:1];
     } else {
         [[MPMusicPlayerController iPodMusicPlayer] skipToNextItem];
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self refreshNowPlayingAnimated:NO];
     });
 }
@@ -2276,6 +2342,15 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         %orig(nil);
         return;
     }
+    %orig;
+}
+
+%end
+
+%hook TPBottomLockBar
+
+- (void)unlock {
+    [[LM18LockController sharedController] handleUnlockStarting];
     %orig;
 }
 
@@ -2405,6 +2480,11 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 %hook SBAwayView
 
+- (void)lockBarUnlocked:(id)lockBar {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
 - (BOOL)shouldShowChargingView {
     return NO;
 }
@@ -2527,6 +2607,11 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     %orig;
 }
 
+- (void)unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
 - (void)unlockWithSound:(BOOL)sound alertDisplay:(id)alert {
     [[LM18LockController sharedController] handleUnlockStarting];
     %orig;
@@ -2537,7 +2622,17 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     %orig;
 }
 
+- (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockType:(int)type {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockSource:(int)source {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
+- (void)attemptUnlock {
     [[LM18LockController sharedController] handleUnlockStarting];
     %orig;
 }
