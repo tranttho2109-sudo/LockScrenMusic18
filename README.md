@@ -1,18 +1,25 @@
-# LockMusic18 (v1.0.0)
+# LockMusic18 (v2.0.0 — Full iOS 18 Lock Screen)
 
-Modern iOS 17/18 frosted-glass Lock Screen Now Playing music card for iOS 6 (32-bit `armv7`, tested for iPhone 4S).
+Complete modern iOS 18 Lock Screen experience for iOS 6 (32-bit `armv7`, tailored for iPhone 4S & iPhone 5).
 
 ## Features
-- **True Frosted Glass Card** floating cleanly right above the iOS 6 `Slide to unlock` (`mở khóa`) bar, leaving your Lock Screen clock/weather bar and wallpaper face completely uncovered.
-- **1:1 Aligned Blurred Wallpaper Backdrop** via hardware-accelerated `vImageBoxConvolve_ARGB8888`, tinted gently by album artwork with a crisp `0.5pt` Retina specular glass edge.
-- **Complete Now Playing Controls** (works with Music.app and third-party audio apps via `SBMediaController` + `MPMusicPlayerController`):
-  - Rounded album artwork (tap to smoothly expand/collapse large cover art).
-  - Bold title & translucent artist labels + live animated 6-bar waveform.
-  - Interactive pill scrubber (expands smoothly while dragging, live elapsed & remaining timestamps).
-  - Vector Retina `@2x` Previous / Play-Pause / Next buttons + AirPlay / inline Volume bar toggle.
-- **Native iOS 6 Integration**:
-  - Automatically hides stock iOS 6 giant square album artwork and legacy top media bar (preserving Forecast/LockInfo weather bars).
-  - Automatically pauses progress timers & waveform animation when screen dims to save battery.
+- **Full-Screen Wallpaper**: Cleanly hides the bulky iOS 6 dark clock box, Slide-to-Unlock bar, giant album art, and giant green charging battery.
+- **Bold iOS 18 Clock & Localized Date**: Padlock icon, localized date (`Chủ Nhật, 6 tháng 12`), and crisp bold rounded clock floating directly over your wallpaper.
+- **Live Lock Screen Widgets Row**:
+  - **Battery Pill** with live percentage, charging bolt, and progress bar.
+  - **Weather Circles** reading live data from `Weather.framework` / WeatherX (temperature, vector weather icon, High/Low — with clean Calendar fallback if cache is empty).
+- **Frosted Glass Now Playing Music Card**:
+  - 1:1 aligned blurred wallpaper backdrop, animated 6-bar waveform, interactive pill scrubber, Play/Pause/Prev/Next, AirPlay & inline volume slider.
+  - Smooth `0.48s / 0.44s` tap-to-expand **Full-Screen Album Art** mode (keeps expanded seamlessly across track skips with cross-dissolve).
+- **Zero-Freeze Unified Notification Scroll**:
+  - Notifications sit cleanly below the Music Card; scrolling up smoothly pushes the Music Card & Widgets upward so you can read the full notification list without layout-loop freezes.
+- **Bottom iOS 18 Controls**:
+  - **Real LED Flashlight** toggle (illuminates solid white when torch is ON).
+  - **Camera** shortcut button.
+  - **Swipe-Up Home Bar** to unlock smoothly (compatible with stock iOS 6 Passcode and `Passcode18`).
+
+## Note
+Uninstall any external Lock Screen weather tweaks (e.g. Forecast / LockWeather) to avoid visual overlap.
 
 ## Build (GitHub Actions / Theos)
 - `TARGET = iphone:clang:10.3:6.0`
