@@ -2208,6 +2208,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     } else {
         self.cardView.hidden = !self.cardVisible;
         self.expandedOverlay.hidden = !self.isExpanded;
+        self.widgetsRowView.alpha = self.isExpanded ? 0.0f : 1.0f;
     }
 }
 
@@ -2439,6 +2440,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [self ensureViewsInAwayView:awayView];
     self.lockContainer.transform = CGAffineTransformIdentity;
     self.lockContainer.alpha = 1.0f;
+    self.widgetsRowView.alpha = self.isExpanded ? 0.0f : 1.0f;
     self.homeBarPill.transform = CGAffineTransformIdentity;
     if (self.expandedOverlay) {
         self.expandedOverlay.transform = CGAffineTransformIdentity;
@@ -2745,6 +2747,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 self.expandedArtShadow.alpha = 1.0f;
                 self.expandedBackdropView.alpha = 1.0f;
                 self.expandedDimView.alpha = 1.0f;
+                self.widgetsRowView.alpha = 1.0f;
                 self.isExpanded = NO;
                 [self.cardView setExpandedMode:NO animated:NO];
                 for (UIView *nv in nViews) {
@@ -3306,6 +3309,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.expandedOverlay.hidden = YES;
         self.isExpanded = NO;
     }
+    self.widgetsRowView.alpha = 1.0f;
 }
 
 - (void)handleUnlockCancelled {
@@ -3315,6 +3319,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.passcodeActive = NO;
     self.lockContainer.transform = CGAffineTransformIdentity;
     self.lockContainer.alpha = 1.0f;
+    self.widgetsRowView.alpha = self.isExpanded ? 0.0f : 1.0f;
     self.homeBarPill.transform = CGAffineTransformIdentity;
     if (self.expandedOverlay) {
         self.expandedOverlay.transform = CGAffineTransformIdentity;
