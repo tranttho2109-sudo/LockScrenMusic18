@@ -2440,6 +2440,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.lockContainer.transform = CGAffineTransformIdentity;
     self.lockContainer.alpha = 1.0f;
     self.homeBarPill.transform = CGAffineTransformIdentity;
+    if (self.expandedOverlay) {
+        self.expandedOverlay.transform = CGAffineTransformIdentity;
+        self.expandedArtShadow.transform = CGAffineTransformIdentity;
+        self.expandedArtShadow.alpha = 1.0f;
+        self.expandedBackdropView.alpha = 1.0f;
+        self.expandedDimView.alpha = 1.0f;
+    }
     [self resetNotificationViewsTransforms];
     [self hideStockClutterInAwayView:awayView];
     [self updateOwnViewsVisibility];
@@ -2529,14 +2536,16 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
     // 5. Expanded Album Art overlay geometry
     if (self.expandedOverlay) {
-        self.expandedOverlay.frame = bounds;
-        self.expandedBackdropView.frame = bounds;
-        self.expandedDimView.frame = bounds;
+        if (CGAffineTransformIsIdentity(self.expandedOverlay.transform)) {
+            self.expandedOverlay.frame = bounds;
+            self.expandedBackdropView.frame = bounds;
+            self.expandedDimView.frame = bounds;
+        }
 
-        CGFloat artTopMin = headerY + headerH + 2.0f;
-        CGFloat availH = MAX(116.0f, lowCardY - artTopMin - 10.0f);
+        CGFloat artTopMin = headerY + headerH + 6.0f;
+        CGFloat availH = MAX(108.0f, lowCardY - artTopMin - 14.0f);
         CGFloat artSide = floorf((float)MIN(w - 76.0f, availH));
-        artSide = MAX(116.0f, MIN(220.0f, artSide));
+        artSide = MAX(108.0f, MIN(220.0f, artSide));
         CGFloat artX = floorf((float)((w - artSide) * 0.5f));
         CGFloat artY = floorf((float)(artTopMin + (availH - artSide) * 0.5f));
         if (CGAffineTransformIsIdentity(self.expandedArtShadow.transform)) {
@@ -2677,8 +2686,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.lockContainer.transform = lift;
         self.lockContainer.alpha = fadeAlpha;
         if (self.isExpanded) {
-            self.expandedOverlay.transform = lift;
-            self.expandedOverlay.alpha = MAX(0.28f, 1.0f - progress * 0.55f);
+            // Keep full-screen blurred backdrop pinned & gently fading (no hard horizontal cutoff!),
+            // while the big album cover slides up in exact 1:1 lockstep with the Music Card & Clock!
+            self.expandedArtShadow.transform = lift;
+            self.expandedArtShadow.alpha = fadeAlpha;
+            CGFloat bgAlpha = MAX(0.35f, 1.0f - progress * 0.55f);
+            self.expandedBackdropView.alpha = bgAlpha;
+            self.expandedDimView.alpha = bgAlpha;
         }
         // Move ALL notification views UP smoothly in lockstep with the Lock Screen!
         NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
@@ -2710,8 +2724,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 self.lockContainer.transform = offTop;
                 self.lockContainer.alpha = 0.0f;
                 if (self.isExpanded) {
-                    self.expandedOverlay.transform = offTop;
-                    self.expandedOverlay.alpha = 0.0f;
+                    self.expandedArtShadow.transform = offTop;
+                    self.expandedArtShadow.alpha = 0.0f;
+                    self.expandedBackdropView.alpha = 0.0f;
+                    self.expandedDimView.alpha = 0.0f;
                 }
                 for (UIView *nv in nViews) {
                     nv.transform = offTop;
@@ -2725,6 +2741,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 self.expandedOverlay.hidden = YES;
                 self.expandedOverlay.transform = CGAffineTransformIdentity;
                 self.expandedOverlay.alpha = 0.0f;
+                self.expandedArtShadow.transform = CGAffineTransformIdentity;
+                self.expandedArtShadow.alpha = 1.0f;
+                self.expandedBackdropView.alpha = 1.0f;
+                self.expandedDimView.alpha = 1.0f;
                 self.isExpanded = NO;
                 [self.cardView setExpandedMode:NO animated:NO];
                 for (UIView *nv in nViews) {
@@ -2744,8 +2764,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 self.lockContainer.alpha = 1.0f;
                 self.homeBarPill.transform = CGAffineTransformIdentity;
                 if (self.isExpanded) {
-                    self.expandedOverlay.transform = CGAffineTransformIdentity;
-                    self.expandedOverlay.alpha = 1.0f;
+                    self.expandedArtShadow.transform = CGAffineTransformIdentity;
+                    self.expandedArtShadow.alpha = 1.0f;
+                    self.expandedBackdropView.alpha = 1.0f;
+                    self.expandedDimView.alpha = 1.0f;
                 }
                 for (UIView *nv in nViews) {
                     nv.transform = CGAffineTransformIdentity;
@@ -3190,6 +3212,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         [self.cardView updateBackdropImage:(self.cachedArtBlur ? self.cachedArtBlur : self.cachedWallpaperBlur) screenBounds:sb];
         [self.cardView setExpandedMode:YES animated:animated];
         self.expandedOverlay.hidden = NO;
+        self.expandedOverlay.transform = CGAffineTransformIdentity;
+        self.expandedArtShadow.alpha = 1.0f;
+        self.expandedBackdropView.alpha = 1.0f;
+        self.expandedDimView.alpha = 1.0f;
         if (!animated) {
             self.expandedOverlay.alpha = 1.0f;
             self.widgetsRowView.alpha = 0.0f;
@@ -3290,6 +3316,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.lockContainer.transform = CGAffineTransformIdentity;
     self.lockContainer.alpha = 1.0f;
     self.homeBarPill.transform = CGAffineTransformIdentity;
+    if (self.expandedOverlay) {
+        self.expandedOverlay.transform = CGAffineTransformIdentity;
+        self.expandedArtShadow.transform = CGAffineTransformIdentity;
+        self.expandedArtShadow.alpha = 1.0f;
+        self.expandedBackdropView.alpha = 1.0f;
+        self.expandedDimView.alpha = 1.0f;
+    }
     [self resetNotificationViewsTransforms];
     [self updateOwnViewsVisibility];
     [self startClockTimer];
