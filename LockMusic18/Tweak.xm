@@ -217,6 +217,20 @@ static void LM18SmoothAnimate(NSTimeInterval duration,
     [CATransaction commit];
 }
 
+static void LM18GentleUnlockAnimate(NSTimeInterval duration,
+                                    void (^animations)(void),
+                                    void (^completion)(BOOL finished)) {
+    [CATransaction begin];
+    [CATransaction setAnimationTimingFunction:
+        [CAMediaTimingFunction functionWithControlPoints:0.25f :0.46f :0.45f :0.96f]];
+    [UIView animateWithDuration:duration
+                          delay:0.0
+                        options:(UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:animations
+                     completion:completion];
+    [CATransaction commit];
+}
+
 static BOOL LM18IsVietnamese(void) {
     static int cached = -1;
     if (cached == -1) {
@@ -2641,9 +2655,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
     if (pan.state == UIGestureRecognizerStateChanged) {
         CGFloat dy = MAX(0.0f, -tr.y);
-        CGFloat progress = MIN(1.0f, dy / (h * 0.62f));
-        CGAffineTransform lift = CGAffineTransformMakeTranslation(0.0f, -dy * 0.90f);
-        CGFloat fadeAlpha = MAX(0.35f, 1.0f - progress * 0.50f);
+        CGFloat progress = MIN(1.0f, dy / (h * 0.66f));
+        CGAffineTransform lift = CGAffineTransformMakeTranslation(0.0f, -dy * 0.82f);
+        CGFloat fadeAlpha = MAX(0.40f, 1.0f - progress * 0.45f);
 
         self.lockContainer.transform = lift;
         self.lockContainer.alpha = fadeAlpha;
@@ -2675,8 +2689,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             [self updateProgressTimerRunning:NO];
             [self.cardView.waveformView setAnimating:NO];
 
-            // Extra-gentle, silky iOS 18 curtain slide-up (0.62s smooth deceleration)
-            LM18SmoothAnimate(0.62, ^{
+            // Even, velvety-slow unlock glide (0.58s soft ease-out, no sudden burst at start)
+            LM18GentleUnlockAnimate(0.58, ^{
                 CGAffineTransform offTop = CGAffineTransformMakeTranslation(0.0f, -h * 1.04f);
                 self.lockContainer.transform = offTop;
                 self.lockContainer.alpha = 0.0f;
@@ -2704,13 +2718,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 }
             });
 
-            // Sync native unlock smoothly with the 0.62s curtain glide
+            // Sync native unlock smoothly with the gentle 0.58s curtain glide
             double unlockDelay = [self isPasscodeEnabledOnDevice] ? 0.20 : 0.34;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(unlockDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [self performSilentNativeUnlock];
             });
         } else {
-            LM18SmoothAnimate(0.48, ^{
+            LM18GentleUnlockAnimate(0.46, ^{
                 self.lockContainer.transform = CGAffineTransformIdentity;
                 self.lockContainer.alpha = 1.0f;
                 self.homeBarPill.transform = CGAffineTransformIdentity;
