@@ -1,24 +1,34 @@
-// LockMusic18 - Modern iOS 17/18 Frosted Glass Lock Screen Now Playing Card for iOS 6
-// Target: iOS 6.0+ (armv7 / iPhone 4S) | SpringBoard only | ARC | Zero Obj-C literals
+// LockMusic18 v2.0.0 - Full iOS 18 Lock Screen Experience for iOS 6
+// Target: iOS 6.0+ (armv7 / iPhone 4S & 5) | SpringBoard only | ARC | Zero Obj-C literals
+// Features: Full-screen wallpaper, bold iOS 18 clock & date, Battery & Weather.framework widgets,
+// frosted glass Now Playing card + silky Expanded Album Art, swipe-up notification scroll sync,
+// real LED Flashlight & Camera buttons, and smooth Home Bar swipe-up-to-unlock.
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Accelerate/Accelerate.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <AVFoundation/AVFoundation.h>
 #import <dlfcn.h>
 #import <math.h>
 
 // ============================================================================
-// Private SpringBoard & MediaRemote Declarations (guarded at runtime)
+// Private SpringBoard, Weather.framework & MediaRemote Declarations
 // ============================================================================
 @interface SBApplication : NSObject
 - (NSString *)displayIdentifier;
+@end
+
+@interface SBApplicationController : NSObject
++ (id)sharedInstance;
+- (SBApplication *)applicationWithDisplayIdentifier:(NSString *)bundleID;
 @end
 
 @interface SBUIController : NSObject
 + (id)sharedInstance;
 - (UIView *)wallpaperView;
 - (UIView *)contentView;
+- (void)activateApplicationAnimated:(id)app;
 @end
 
 @interface SBMediaController : NSObject
@@ -47,13 +57,12 @@
 - (BOOL)showingMediaControls;
 - (void)showNowPlayingArt:(BOOL)show;
 - (void)updateNowPlayingArt;
-- (void)showMediaControls;
-- (void)hideMediaControls;
 - (BOOL)shouldShowChargingView;
 - (void)showChargingView;
 - (void)updateChargingView;
 - (void)setShowingChargingView:(BOOL)showing;
 - (void)lockBarUnlocked:(id)lockBar;
+- (void)activateCamera;
 @end
 
 @interface TPBottomLockBar : UIView
@@ -109,12 +118,35 @@
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock;
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockType:(int)type;
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockSource:(int)source;
+- (void)attemptUnlock;
 - (void)_finishedUnlockAttemptWithStatus:(BOOL)status;
 - (void)enableLockScreenBundleWithName:(NSString *)name activationContext:(id)ctx;
 - (void)activatePluginWithName:(NSString *)name;
+- (void)activateCamera;
+- (BOOL)isDeviceLockedOrBlocked;
 @end
 
-// Optional MediaRemote dynamic seek helper (for 3rd-party apps)
+// Dynamic Weather.framework interfaces (loaded via dlopen at runtime)
+@interface LM18WeatherDayForecast : NSObject
+- (NSString *)high;
+- (NSString *)low;
+@end
+
+@interface LM18WeatherCity : NSObject
+- (NSString *)name;
+- (NSString *)temperature;
+- (int)conditionCode;
+- (NSArray *)dayForecasts;
+- (void)update;
+@end
+
+@interface LM18WeatherPreferences : NSObject
++ (id)sharedPreferences;
+- (LM18WeatherCity *)localWeatherCity;
+- (NSArray *)loadSavedCities;
+- (BOOL)isCelsius;
+@end
+
 typedef void (*LM18MRSetElapsedTimeFn)(double elapsedTime);
 static void LM18TryMediaRemoteSetElapsedTime(double seconds) {
     static BOOL resolved = NO;
@@ -132,7 +164,7 @@ static void LM18TryMediaRemoteSetElapsedTime(double seconds) {
 }
 
 // ============================================================================
-// Fluid Animation Curve & Helpers
+// Fluid Animation Curves & Helpers
 // ============================================================================
 static void LM18FluidAnimate(NSTimeInterval duration,
                              void (^animations)(void),
@@ -162,6 +194,16 @@ static void LM18SmoothAnimate(NSTimeInterval duration,
     [CATransaction commit];
 }
 
+static BOOL LM18IsVietnamese(void) {
+    static int cached = -1;
+    if (cached == -1) {
+        NSArray *langs = [NSLocale preferredLanguages];
+        NSString *first = (langs.count > 0) ? [langs objectAtIndex:0] : @"en";
+        cached = [first hasPrefix:@"vi"] ? 1 : 0;
+    }
+    return (cached == 1);
+}
+
 static void LM18RestartLockScreenDimTimer(void) {
     Class acCls = NSClassFromString(@"SBAwayController");
     if (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)]) {
@@ -185,6 +227,88 @@ static NSString *LM18FormatTime(double seconds, BOOL negative) {
     }
     return [NSString stringWithFormat:@"%s%ld:%02ld",
             negative ? "-" : "", (long)mins, (long)secs];
+}
+
+// ============================================================================
+// Weather.framework Safe Snapshot Reader (Works with WeatherX / Stock Cache)
+// ============================================================================
+static BOOL LM18ReadWeatherData(NSString **outTemp, NSString **outHigh, NSString **outLow, int *outCondCode) {
+    static BOOL triedDlopen = NO;
+    if (!triedDlopen) {
+        triedDlopen = YES;
+        dlopen("/System/Library/PrivateFrameworks/Weather.framework/Weather", RTLD_LAZY);
+    }
+    Class prefsCls = NSClassFromString(@"WeatherPreferences");
+    if (!prefsCls || ![prefsCls respondsToSelector:@selector(sharedPreferences)]) return NO;
+
+    @try {
+        LM18WeatherPreferences *prefs = [prefsCls sharedPreferences];
+        if (!prefs) return NO;
+
+        LM18WeatherCity *city = nil;
+        if ([prefs respondsToSelector:@selector(localWeatherCity)]) {
+            city = [prefs localWeatherCity];
+        }
+        NSString *rawTemp = (city && [city respondsToSelector:@selector(temperature)]) ? [city temperature] : nil;
+        if (rawTemp.length == 0 && [prefs respondsToSelector:@selector(loadSavedCities)]) {
+            NSArray *cities = [prefs loadSavedCities];
+            for (id c in cities) {
+                if ([c respondsToSelector:@selector(temperature)]) {
+                    NSString *t = [c temperature];
+                    if (t.length > 0) {
+                        city = (LM18WeatherCity *)c;
+                        rawTemp = t;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!city || rawTemp.length == 0) return NO;
+
+        NSInteger tempInt = [rawTemp integerValue];
+        if (tempInt == 0 && ![rawTemp hasPrefix:@"0"]) return NO;
+        // Weather.framework stores Celsius on iOS 6; guard Fahrenheit edge case
+        if (tempInt > 55) {
+            tempInt = (NSInteger)lround(((double)tempInt - 32.0) * 5.0 / 9.0);
+        }
+        if (outTemp) *outTemp = [NSString stringWithFormat:@"%ld\u00b0", (long)tempInt];
+
+        int code = 26; // default cloudy
+        if ([city respondsToSelector:@selector(conditionCode)]) {
+            code = [city conditionCode];
+        }
+        if (outCondCode) *outCondCode = code;
+
+        NSString *hiStr = nil;
+        NSString *loStr = nil;
+        if ([city respondsToSelector:@selector(dayForecasts)]) {
+            NSArray *days = [city dayForecasts];
+            if (days && days.count > 0) {
+                LM18WeatherDayForecast *today = [days objectAtIndex:0];
+                if ([today respondsToSelector:@selector(high)]) {
+                    NSString *h = [today high];
+                    if (h.length > 0) {
+                        NSInteger hv = [h integerValue];
+                        if (hv > 55) hv = (NSInteger)lround(((double)hv - 32.0) * 5.0 / 9.0);
+                        hiStr = [NSString stringWithFormat:@"%ld\u00b0", (long)hv];
+                    }
+                }
+                if ([today respondsToSelector:@selector(low)]) {
+                    NSString *l = [today low];
+                    if (l.length > 0) {
+                        NSInteger lv = [l integerValue];
+                        if (lv > 55) lv = (NSInteger)lround(((double)lv - 32.0) * 5.0 / 9.0);
+                        loStr = [NSString stringWithFormat:@"%ld\u00b0", (long)lv];
+                    }
+                }
+            }
+        }
+        if (outHigh) *outHigh = hiStr;
+        if (outLow) *outLow = loStr;
+        return YES;
+    } @catch (NSException *e) {
+        return NO;
+    }
 }
 
 // ============================================================================
@@ -273,44 +397,29 @@ static UIImage *LM18BlurredImageFromImage(UIImage *image, CGSize targetAspect) {
     return res;
 }
 
-static UIImage *LM18BlurredLockWallpaper(SBAwayView *awayView, UIView *hideA, UIView *hideB, UIView *hideC) {
+static UIImage *LM18BlurredLockWallpaper(SBAwayView *awayView, NSArray *viewsToHide) {
     UIView *sourceView = nil;
-    BOOL hidA = hideA ? hideA.hidden : YES;
-    BOOL hidB = hideB ? hideB.hidden : YES;
-    BOOL hidC = hideC ? hideC.hidden : YES;
-    BOOL capturingAway = NO;
-
-    // Prefer rendering the Lock Screen window itself (with our card & stock art hidden)
-    // so the blur always matches the actual Lock Screen wallpaper (not Home wallpaper).
     if (awayView) {
         sourceView = awayView.window ? awayView.window : awayView;
-        capturingAway = YES;
-        if (hideA) hideA.hidden = YES;
-        if (hideB) hideB.hidden = YES;
-        if (hideC) hideC.hidden = YES;
     }
     if (!sourceView) {
         Class uiCls = NSClassFromString(@"SBUIController");
         if (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) {
             SBUIController *uic = [uiCls sharedInstance];
             if (uic && [uic respondsToSelector:@selector(wallpaperView)]) {
-                UIView *wv = [uic wallpaperView];
-                if (wv && wv.bounds.size.width >= 100.0f && wv.bounds.size.height >= 100.0f) {
-                    sourceView = wv;
-                }
+                sourceView = [uic wallpaperView];
             }
         }
     }
     if (!sourceView) return nil;
 
     CGSize srcSize = sourceView.bounds.size;
-    if (srcSize.width < 100.0f || srcSize.height < 100.0f) {
-        if (capturingAway) {
-            if (hideA) hideA.hidden = hidA;
-            if (hideB) hideB.hidden = hidB;
-            if (hideC) hideC.hidden = hidC;
-        }
-        return nil;
+    if (srcSize.width < 100.0f || srcSize.height < 100.0f) return nil;
+
+    NSMutableArray *prevStates = [NSMutableArray arrayWithCapacity:viewsToHide.count];
+    for (UIView *v in viewsToHide) {
+        [prevStates addObject:[NSNumber numberWithBool:v.hidden]];
+        v.hidden = YES;
     }
 
     size_t width = 64;
@@ -320,49 +429,34 @@ static UIImage *LM18BlurredLockWallpaper(SBAwayView *awayView, UIView *hideA, UI
 
     void *inBuf = calloc(1, bufSize);
     void *outBuf = malloc(bufSize);
-    if (!inBuf || !outBuf) {
-        if (inBuf) free(inBuf);
-        if (outBuf) free(outBuf);
-        if (capturingAway) {
-            if (hideA) hideA.hidden = hidA;
-            if (hideB) hideB.hidden = hidB;
-            if (hideC) hideC.hidden = hidC;
+    UIImage *res = nil;
+
+    if (inBuf && outBuf) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        if (cs) {
+            CGContextRef ctx = CGBitmapContextCreate(inBuf, width, height, 8, bytesPerRow, cs,
+                                                     kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+            if (ctx) {
+                CGContextSetRGBFillColor(ctx, 0.08f, 0.09f, 0.12f, 1.0f);
+                CGContextFillRect(ctx, CGRectMake(0.0f, 0.0f, (CGFloat)width, (CGFloat)height));
+                CGContextTranslateCTM(ctx, 0.0f, (CGFloat)height);
+                CGContextScaleCTM(ctx, (CGFloat)width / srcSize.width, -((CGFloat)height / srcSize.height));
+                [sourceView.layer renderInContext:ctx];
+                CGContextRelease(ctx);
+                res = LM18BlurBuffer(inBuf, outBuf, width, height, bytesPerRow, 15);
+            }
+            CGColorSpaceRelease(cs);
         }
-        return nil;
     }
 
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(inBuf, width, height, 8, bytesPerRow, cs,
-                                             kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
-    if (!ctx) {
-        if (cs) CGColorSpaceRelease(cs);
-        free(inBuf);
-        free(outBuf);
-        if (capturingAway) {
-            if (hideA) hideA.hidden = hidA;
-            if (hideB) hideB.hidden = hidB;
-            if (hideC) hideC.hidden = hidC;
-        }
-        return nil;
+    if (inBuf) free(inBuf);
+    if (outBuf) free(outBuf);
+
+    for (NSUInteger i = 0; i < viewsToHide.count; i++) {
+        UIView *v = [viewsToHide objectAtIndex:i];
+        BOOL wasHidden = [[prevStates objectAtIndex:i] boolValue];
+        v.hidden = wasHidden;
     }
-
-    CGContextSetRGBFillColor(ctx, 0.08f, 0.09f, 0.12f, 1.0f);
-    CGContextFillRect(ctx, CGRectMake(0.0f, 0.0f, (CGFloat)width, (CGFloat)height));
-    CGContextTranslateCTM(ctx, 0.0f, (CGFloat)height);
-    CGContextScaleCTM(ctx, (CGFloat)width / srcSize.width, -((CGFloat)height / srcSize.height));
-    [sourceView.layer renderInContext:ctx];
-    CGContextRelease(ctx);
-    CGColorSpaceRelease(cs);
-
-    if (capturingAway) {
-        if (hideA) hideA.hidden = hidA;
-        if (hideB) hideB.hidden = hidB;
-        if (hideC) hideC.hidden = hidC;
-    }
-
-    UIImage *res = LM18BlurBuffer(inBuf, outBuf, width, height, bytesPerRow, 15);
-    free(inBuf);
-    free(outBuf);
     return res;
 }
 
@@ -379,15 +473,189 @@ static UIColor *LM18AverageColorFromImage(UIImage *image) {
         CGContextRelease(ctx);
     }
     CGColorSpaceRelease(cs);
-    CGFloat r = (CGFloat)rgba[0] / 255.0f;
-    CGFloat g = (CGFloat)rgba[1] / 255.0f;
-    CGFloat b = (CGFloat)rgba[2] / 255.0f;
-    return [UIColor colorWithRed:r green:g blue:b alpha:1.0f];
+    return [UIColor colorWithRed:((CGFloat)rgba[0] / 255.0f)
+                           green:((CGFloat)rgba[1] / 255.0f)
+                            blue:((CGFloat)rgba[2] / 255.0f)
+                           alpha:1.0f];
 }
 
 // ============================================================================
 // Crisp Retina @2x CoreGraphics Vector Icons (Cached Once)
 // ============================================================================
+static UIImage *LM18PadlockIconImage(void) {
+    static UIImage *img = nil;
+    if (img) return img;
+    CGSize sz = CGSizeMake(14.0f, 17.0f);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    [[UIColor whiteColor] setFill];
+    [[UIColor whiteColor] setStroke];
+
+    CGContextSetLineWidth(ctx, 1.85f);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGMutablePathRef sh = CGPathCreateMutable();
+    CGPathMoveToPoint(sh, NULL, 4.0f, 8.2f);
+    CGPathAddLineToPoint(sh, NULL, 4.0f, 5.2f);
+    CGPathAddArc(sh, NULL, 7.0f, 5.2f, 3.0f, (CGFloat)M_PI, 0.0f, false);
+    CGPathAddLineToPoint(sh, NULL, 10.0f, 8.2f);
+    CGContextAddPath(ctx, sh);
+    CGContextStrokePath(ctx);
+    CGPathRelease(sh);
+
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(2.0f, 7.6f, 10.0f, 8.0f) cornerRadius:2.0f] fill];
+    img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+static UIImage *LM18FlashlightIconImage(UIColor *tint) {
+    CGSize sz = CGSizeMake(22.0f, 24.0f);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    [tint setFill];
+
+    // Lamp head
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(6.5f, 3.0f, 9.0f, 3.2f) cornerRadius:1.0f] fill];
+    // Taper neck
+    CGMutablePathRef neck = CGPathCreateMutable();
+    CGPathMoveToPoint(neck, NULL, 6.8f, 6.8f);
+    CGPathAddLineToPoint(neck, NULL, 15.2f, 6.8f);
+    CGPathAddLineToPoint(neck, NULL, 13.6f, 9.8f);
+    CGPathAddLineToPoint(neck, NULL, 8.4f, 9.8f);
+    CGPathCloseSubpath(neck);
+    CGContextAddPath(ctx, neck);
+    CGContextFillPath(ctx);
+    CGPathRelease(neck);
+    // Handle
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(8.4f, 9.4f, 5.2f, 11.4f) cornerRadius:1.5f] fill];
+    // Cutout switch dot
+    CGContextSetBlendMode(ctx, kCGBlendModeClear);
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(10.1f, 12.2f, 1.8f, 3.6f) cornerRadius:0.9f] fill];
+
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+static UIImage *LM18CameraIconImage(void) {
+    static UIImage *img = nil;
+    if (img) return img;
+    CGSize sz = CGSizeMake(24.0f, 20.0f);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    [[UIColor whiteColor] setFill];
+
+    // Top viewfinder bump
+    CGMutablePathRef top = CGPathCreateMutable();
+    CGPathMoveToPoint(top, NULL, 8.0f, 5.2f);
+    CGPathAddLineToPoint(top, NULL, 9.6f, 2.8f);
+    CGPathAddLineToPoint(top, NULL, 14.4f, 2.8f);
+    CGPathAddLineToPoint(top, NULL, 16.0f, 5.2f);
+    CGPathCloseSubpath(top);
+    CGContextAddPath(ctx, top);
+    CGContextFillPath(ctx);
+    CGPathRelease(top);
+
+    // Body
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(2.5f, 5.0f, 19.0f, 12.5f) cornerRadius:2.6f] fill];
+
+    // Lens ring cutout
+    CGContextSetBlendMode(ctx, kCGBlendModeClear);
+    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(8.2f, 7.4f, 7.6f, 7.6f)] fill];
+    CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+    [[UIColor whiteColor] setFill];
+    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(9.7f, 8.9f, 4.6f, 4.6f)] fill];
+
+    img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+static UIImage *LM18BatteryBoltIconImage(BOOL charging) {
+    CGSize sz = CGSizeMake(16.0f, 12.0f);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    [[UIColor whiteColor] setStroke];
+    [[UIColor whiteColor] setFill];
+
+    UIBezierPath *body = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1.0f, 2.0f, 11.5f, 8.0f) cornerRadius:2.0f];
+    body.lineWidth = 1.2f;
+    [body stroke];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(13.2f, 4.3f, 1.6f, 3.4f) cornerRadius:0.7f] fill];
+
+    if (charging) {
+        [[UIColor colorWithRed:0.25f green:0.86f blue:0.44f alpha:1.0f] setFill];
+        CGMutablePathRef bolt = CGPathCreateMutable();
+        CGPathMoveToPoint(bolt, NULL, 7.6f, 3.0f);
+        CGPathAddLineToPoint(bolt, NULL, 4.8f, 6.2f);
+        CGPathAddLineToPoint(bolt, NULL, 6.8f, 6.2f);
+        CGPathAddLineToPoint(bolt, NULL, 6.0f, 9.2f);
+        CGPathAddLineToPoint(bolt, NULL, 9.0f, 5.7f);
+        CGPathAddLineToPoint(bolt, NULL, 7.0f, 5.7f);
+        CGPathCloseSubpath(bolt);
+        CGContextAddPath(ctx, bolt);
+        CGContextFillPath(ctx);
+        CGPathRelease(bolt);
+    } else {
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(2.6f, 3.5f, 7.2f, 5.0f) cornerRadius:1.0f] fill];
+    }
+
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+static UIImage *LM18WeatherIconForCode(int code) {
+    CGSize sz = CGSizeMake(18.0f, 15.0f);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    [[UIColor whiteColor] setFill];
+    [[UIColor whiteColor] setStroke];
+
+    // Yahoo/Weather.framework condition codes:
+    // 31,33 = clear night; 32,34,36 = sunny; 5-18,35,37-47 = rain/storm/snow; others = cloudy
+    BOOL isRain = ((code >= 5 && code <= 18) || code == 35 || (code >= 37 && code <= 47));
+    BOOL isSunny = (code == 32 || code == 34 || code == 36);
+    BOOL isNight = (code == 31 || code == 33 || code == 29);
+
+    if (isSunny) {
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(5.0f, 3.5f, 8.0f, 8.0f)] fill];
+        CGContextSetLineWidth(ctx, 1.3f);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        for (int i = 0; i < 8; i++) {
+            double a = (double)i * (M_PI / 4.0);
+            CGContextMoveToPoint(ctx, 9.0f + (CGFloat)(5.3 * cos(a)), 7.5f + (CGFloat)(5.3 * sin(a)));
+            CGContextAddLineToPoint(ctx, 9.0f + (CGFloat)(6.8 * cos(a)), 7.5f + (CGFloat)(6.8 * sin(a)));
+        }
+        CGContextStrokePath(ctx);
+    } else if (isNight) {
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(4.0f, 2.0f, 10.0f, 10.0f)] fill];
+        CGContextSetBlendMode(ctx, kCGBlendModeClear);
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(7.2f, 1.0f, 9.0f, 9.0f)] fill];
+    } else {
+        // Cloud silhouette
+        CGFloat cy = isRain ? 0.0f : 1.8f;
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(5.5f, 2.0f + cy, 6.5f, 6.5f)] fill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(2.8f, 4.4f + cy, 5.2f, 5.2f)] fill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(9.5f, 4.6f + cy, 5.2f, 5.0f)] fill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(4.2f, 5.6f + cy, 9.2f, 4.0f) cornerRadius:2.0f] fill];
+        if (isRain) {
+            CGContextSetLineWidth(ctx, 1.25f);
+            CGContextSetLineCap(ctx, kCGLineCapRound);
+            CGFloat xs[3] = { 5.8f, 9.0f, 12.2f };
+            for (int i = 0; i < 3; i++) {
+                CGContextMoveToPoint(ctx, xs[i], 11.2f);
+                CGContextAddLineToPoint(ctx, xs[i] - 0.8f, 13.8f);
+            }
+            CGContextStrokePath(ctx);
+        }
+    }
+
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
 static UIImage *LM18PlayIconImage(void) {
     static UIImage *img = nil;
     if (img) return img;
@@ -510,11 +778,8 @@ static UIImage *LM18AirPlayIconImage(void) {
         CGContextAddArc(ctx, center.x, center.y, radii[i], startA, endA, 0);
         CGContextStrokePath(ctx);
     }
-
-    // Center dot
     CGContextFillEllipseInRect(ctx, CGRectMake(center.x - 1.1f, center.y - 1.1f, 2.2f, 2.2f));
 
-    // Bottom triangle
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
     CGContextSetLineWidth(ctx, 1.0f);
     CGMutablePathRef tri = CGPathCreateMutable();
@@ -540,7 +805,6 @@ static UIImage *LM18SpeakerIconImage(BOOL loud) {
     CGContextSetLineJoin(ctx, kCGLineJoinRound);
     CGContextSetLineCap(ctx, kCGLineCapRound);
 
-    // Speaker body
     CGMutablePathRef spk = CGPathCreateMutable();
     CGPathMoveToPoint(spk, NULL, 2.0f, 6.0f);
     CGPathAddLineToPoint(spk, NULL, 5.2f, 6.0f);
@@ -580,7 +844,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     CGColorSpaceRelease(cs);
 
     [[UIColor colorWithWhite:1.0f alpha:0.65f] setFill];
-    // Simple modern double-eighth music note
     [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(25.0f, 59.0f, 16.0f, 12.0f)] fill];
     [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(51.0f, 54.0f, 16.0f, 12.0f)] fill];
     [[UIBezierPath bezierPathWithRect:CGRectMake(38.0f, 27.0f, 3.5f, 36.0f)] fill];
@@ -605,7 +868,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 // Interactive Modern iOS Pill Slider (Scrubber & Inline Volume)
 // ============================================================================
 @interface LM18PillSlider : UIControl
-@property (nonatomic, assign) float value; // 0.0 .. 1.0
+@property (nonatomic, assign) float value;
 @property (nonatomic, assign) BOOL isDragging;
 @property (nonatomic, strong) UIView *trackView;
 @property (nonatomic, strong) UIView *fillView;
@@ -649,8 +912,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.trackView.layer.cornerRadius = barH * 0.5f;
 
     CGFloat clamped = MAX(0.0f, MIN(1.0f, self.value));
-    CGFloat fillW = w * clamped;
-    self.fillView.frame = CGRectMake(0.0f, 0.0f, fillW, barH);
+    self.fillView.frame = CGRectMake(0.0f, 0.0f, w * clamped, barH);
     self.fillView.backgroundColor = [UIColor colorWithWhite:1.0f alpha:(self.isDragging ? 0.96f : 0.78f)];
 }
 
@@ -659,8 +921,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)setValue:(float)value animated:(BOOL)animated {
-    float clamped = MAX(0.0f, MIN(1.0f, value));
-    _value = clamped;
+    _value = MAX(0.0f, MIN(1.0f, value));
     if (animated) {
         [UIView animateWithDuration:0.12 animations:^{
             [self updateBarGeometry];
@@ -673,8 +934,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)updateValueFromTouch:(UITouch *)touch {
     CGFloat w = MAX(1.0f, self.bounds.size.width);
     CGPoint pt = [touch locationInView:self];
-    float nv = (float)(pt.x / w);
-    _value = MAX(0.0f, MIN(1.0f, nv));
+    _value = MAX(0.0f, MIN(1.0f, (float)(pt.x / w)));
     [self updateBarGeometry];
     [self sendActionsForControlEvents:UIControlEventValueChanged];
 }
@@ -696,9 +956,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     LM18RestartLockScreenDimTimer();
-    if (touch) {
-        [self updateValueFromTouch:touch];
-    }
+    if (touch) [self updateValueFromTouch:touch];
     self.isDragging = NO;
     [UIView animateWithDuration:0.18 animations:^{
         [self updateBarGeometry];
@@ -717,7 +975,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @end
 
 // ============================================================================
-// 6-Bar Live Animated Audio Waveform (Top-Right of Card)
+// 6-Bar Live Animated Audio Waveform
 // ============================================================================
 @interface LM18WaveformView : UIView
 @property (nonatomic, strong) NSMutableArray *bars;
@@ -754,9 +1012,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (!self.animating) {
-        [self applyStaticHeightsAnimated:NO];
-    }
+    if (!self.animating) [self applyStaticHeightsAnimated:NO];
 }
 
 - (void)applyHeights:(const CGFloat *)fracs animated:(BOOL)animated {
@@ -818,6 +1074,303 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         [self.animTimer invalidate];
         self.animTimer = nil;
         [self applyStaticHeightsAnimated:YES];
+    }
+}
+
+@end
+
+// ============================================================================
+// iOS 18 Lock Screen Header (Padlock + Localized Date + Bold Clock)
+// ============================================================================
+@interface LM18ClockHeaderView : UIView
+@property (nonatomic, strong) UIImageView *padlockView;
+@property (nonatomic, strong) UILabel *dateLabel;
+@property (nonatomic, strong) UILabel *timeLabel;
+- (void)updateClockAndDate;
+@end
+
+@implementation LM18ClockHeaderView
+
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+
+        self.padlockView = [[UIImageView alloc] initWithImage:LM18PadlockIconImage()];
+        self.padlockView.contentMode = UIViewContentModeCenter;
+        self.padlockView.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.padlockView.layer.shadowOpacity = 0.28f;
+        self.padlockView.layer.shadowRadius = 4.0f;
+        self.padlockView.layer.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        [self addSubview:self.padlockView];
+
+        self.dateLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.dateLabel.backgroundColor = [UIColor clearColor];
+        self.dateLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.95f];
+        self.dateLabel.textAlignment = NSTextAlignmentCenter;
+        self.dateLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:14.5f];
+        if (!self.dateLabel.font) self.dateLabel.font = [UIFont boldSystemFontOfSize:14.5f];
+        self.dateLabel.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.dateLabel.layer.shadowOpacity = 0.30f;
+        self.dateLabel.layer.shadowRadius = 5.0f;
+        self.dateLabel.layer.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        [self addSubview:self.dateLabel];
+
+        self.timeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.timeLabel.backgroundColor = [UIColor clearColor];
+        self.timeLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.96f];
+        self.timeLabel.textAlignment = NSTextAlignmentCenter;
+        self.timeLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:66.0f];
+        if (!self.timeLabel.font) self.timeLabel.font = [UIFont boldSystemFontOfSize:66.0f];
+        self.timeLabel.layer.shadowColor = [UIColor blackColor].CGColor;
+        self.timeLabel.layer.shadowOpacity = 0.28f;
+        self.timeLabel.layer.shadowRadius = 8.0f;
+        self.timeLabel.layer.shadowOffset = CGSizeMake(0.0f, 2.0f);
+        [self addSubview:self.timeLabel];
+
+        [self updateClockAndDate];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    BOOL tall = (h >= 112.0f);
+
+    self.padlockView.frame = CGRectMake((w - 18.0f) * 0.5f, 0.0f, 18.0f, 17.0f);
+    self.dateLabel.frame = CGRectMake(12.0f, 19.0f, w - 24.0f, 19.0f);
+
+    CGFloat fontSize = tall ? 72.0f : 64.0f;
+    UIFont *tf = [UIFont fontWithName:@"HelveticaNeue-Bold" size:fontSize];
+    if (!tf) tf = [UIFont boldSystemFontOfSize:fontSize];
+    self.timeLabel.font = tf;
+    self.timeLabel.frame = CGRectMake(8.0f, 34.0f, w - 16.0f, tall ? 76.0f : 66.0f);
+}
+
+- (void)updateClockAndDate {
+    NSDate *now = [NSDate date];
+    NSDateFormatter *tf = [[NSDateFormatter alloc] init];
+    [tf setDateFormat:@"HH:mm"];
+    self.timeLabel.text = [tf stringFromDate:now];
+
+    if (LM18IsVietnamese()) {
+        NSCalendar *cal = [NSCalendar currentCalendar];
+        NSDateComponents *c = [cal components:(NSWeekdayCalendarUnit | NSDayCalendarUnit | NSMonthCalendarUnit) fromDate:now];
+        NSArray *days = [NSArray arrayWithObjects:@"Ch\u1ee7 Nh\u1eadt", @"Th\u1ee9 Hai", @"Th\u1ee9 Ba", @"Th\u1ee9 T\u01b0", @"Th\u1ee9 N\u0103m", @"Th\u1ee9 S\u00e1u", @"Th\u1ee9 B\u1ea3y", nil];
+        NSInteger wd = c.weekday - 1;
+        NSString *wdStr = (wd >= 0 && wd < (NSInteger)days.count) ? [days objectAtIndex:(NSUInteger)wd] : @"";
+        self.dateLabel.text = [NSString stringWithFormat:@"%@, %ld th\u00e1ng %ld", wdStr, (long)c.day, (long)c.month];
+    } else {
+        NSDateFormatter *df = [[NSDateFormatter alloc] init];
+        [df setDateFormat:@"EEEE, d MMMM"];
+        self.dateLabel.text = [df stringFromDate:now];
+    }
+}
+
+@end
+
+// ============================================================================
+// iOS 18 Lock Screen Widgets Row (Live Battery Pill + Weather/Date Circles)
+// ============================================================================
+@interface LM18WidgetsRowView : UIView
+@property (nonatomic, strong) UIView *batteryPill;
+@property (nonatomic, strong) UIImageView *batteryIcon;
+@property (nonatomic, strong) UILabel *batteryPctLabel;
+@property (nonatomic, strong) UILabel *batterySubLabel;
+@property (nonatomic, strong) UIView *batteryTrack;
+@property (nonatomic, strong) UIView *batteryFill;
+@property (nonatomic, strong) UIView *weatherCircle;
+@property (nonatomic, strong) UIImageView *weatherIcon;
+@property (nonatomic, strong) UILabel *weatherTempLabel;
+@property (nonatomic, strong) UIView *hiLoCircle;
+@property (nonatomic, strong) UILabel *hiLoTopLabel;
+@property (nonatomic, strong) UILabel *hiLoBotLabel;
+- (void)refreshWidgets;
+@end
+
+@implementation LM18WidgetsRowView
+
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+
+        UIColor *glassFill = [UIColor colorWithRed:0.08f green:0.08f blue:0.11f alpha:0.38f];
+        CGColorRef glassRim = [UIColor colorWithWhite:1.0f alpha:0.20f].CGColor;
+
+        // Widget 1: Battery Pill
+        self.batteryPill = [[UIView alloc] initWithFrame:CGRectZero];
+        self.batteryPill.backgroundColor = glassFill;
+        self.batteryPill.layer.cornerRadius = 14.0f;
+        self.batteryPill.layer.borderWidth = 0.5f;
+        self.batteryPill.layer.borderColor = glassRim;
+        [self addSubview:self.batteryPill];
+
+        self.batteryIcon = [[UIImageView alloc] initWithImage:LM18BatteryBoltIconImage(NO)];
+        self.batteryIcon.contentMode = UIViewContentModeCenter;
+        [self.batteryPill addSubview:self.batteryIcon];
+
+        self.batteryPctLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.batteryPctLabel.backgroundColor = [UIColor clearColor];
+        self.batteryPctLabel.textColor = [UIColor whiteColor];
+        self.batteryPctLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:12.0f];
+        if (!self.batteryPctLabel.font) self.batteryPctLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+        [self.batteryPill addSubview:self.batteryPctLabel];
+
+        self.batterySubLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.batterySubLabel.backgroundColor = [UIColor clearColor];
+        self.batterySubLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.80f];
+        self.batterySubLabel.font = [UIFont fontWithName:@"HelveticaNeue" size:10.0f];
+        if (!self.batterySubLabel.font) self.batterySubLabel.font = [UIFont systemFontOfSize:10.0f];
+        [self.batteryPill addSubview:self.batterySubLabel];
+
+        self.batteryTrack = [[UIView alloc] initWithFrame:CGRectZero];
+        self.batteryTrack.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.24f];
+        self.batteryTrack.layer.cornerRadius = 1.75f;
+        self.batteryTrack.clipsToBounds = YES;
+        [self.batteryPill addSubview:self.batteryTrack];
+
+        self.batteryFill = [[UIView alloc] initWithFrame:CGRectZero];
+        self.batteryFill.backgroundColor = [UIColor whiteColor];
+        [self.batteryTrack addSubview:self.batteryFill];
+
+        // Widget 2: Weather Condition + Temp Circle
+        self.weatherCircle = [[UIView alloc] initWithFrame:CGRectZero];
+        self.weatherCircle.backgroundColor = glassFill;
+        self.weatherCircle.layer.cornerRadius = 21.0f;
+        self.weatherCircle.layer.borderWidth = 0.5f;
+        self.weatherCircle.layer.borderColor = glassRim;
+        [self addSubview:self.weatherCircle];
+
+        self.weatherIcon = [[UIImageView alloc] initWithImage:LM18WeatherIconForCode(26)];
+        self.weatherIcon.contentMode = UIViewContentModeCenter;
+        [self.weatherCircle addSubview:self.weatherIcon];
+
+        self.weatherTempLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.weatherTempLabel.backgroundColor = [UIColor clearColor];
+        self.weatherTempLabel.textColor = [UIColor whiteColor];
+        self.weatherTempLabel.textAlignment = NSTextAlignmentCenter;
+        self.weatherTempLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:11.0f];
+        if (!self.weatherTempLabel.font) self.weatherTempLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+        [self.weatherCircle addSubview:self.weatherTempLabel];
+
+        // Widget 3: High/Low or Calendar Circle
+        self.hiLoCircle = [[UIView alloc] initWithFrame:CGRectZero];
+        self.hiLoCircle.backgroundColor = glassFill;
+        self.hiLoCircle.layer.cornerRadius = 21.0f;
+        self.hiLoCircle.layer.borderWidth = 0.5f;
+        self.hiLoCircle.layer.borderColor = glassRim;
+        [self addSubview:self.hiLoCircle];
+
+        self.hiLoTopLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.hiLoTopLabel.backgroundColor = [UIColor clearColor];
+        self.hiLoTopLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.95f];
+        self.hiLoTopLabel.textAlignment = NSTextAlignmentCenter;
+        self.hiLoTopLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:10.0f];
+        if (!self.hiLoTopLabel.font) self.hiLoTopLabel.font = [UIFont boldSystemFontOfSize:10.0f];
+        [self.hiLoCircle addSubview:self.hiLoTopLabel];
+
+        self.hiLoBotLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.hiLoBotLabel.backgroundColor = [UIColor clearColor];
+        self.hiLoBotLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.78f];
+        self.hiLoBotLabel.textAlignment = NSTextAlignmentCenter;
+        self.hiLoBotLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:9.5f];
+        if (!self.hiLoBotLabel.font) self.hiLoBotLabel.font = [UIFont systemFontOfSize:9.5f];
+        [self.hiLoCircle addSubview:self.hiLoBotLabel];
+
+        [self refreshWidgets];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat pillW = 128.0f;
+    CGFloat circD = 42.0f;
+    CGFloat gap = 10.0f;
+    CGFloat totalW = pillW + gap + circD + gap + circD;
+    CGFloat startX = floorf((float)((w - totalW) * 0.5f));
+
+    self.batteryPill.frame = CGRectMake(startX, 0.0f, pillW, circD);
+    self.batteryIcon.frame = CGRectMake(9.0f, 7.0f, 16.0f, 12.0f);
+    self.batteryPctLabel.frame = CGRectMake(28.0f, 5.5f, 44.0f, 14.0f);
+    self.batterySubLabel.frame = CGRectMake(70.0f, 6.5f, pillW - 76.0f, 13.0f);
+    self.batteryTrack.frame = CGRectMake(10.0f, 29.0f, pillW - 20.0f, 3.5f);
+
+    self.weatherCircle.frame = CGRectMake(startX + pillW + gap, 0.0f, circD, circD);
+    self.weatherCircle.layer.cornerRadius = circD * 0.5f;
+    self.weatherIcon.frame = CGRectMake((circD - 18.0f) * 0.5f, 5.0f, 18.0f, 15.0f);
+    self.weatherTempLabel.frame = CGRectMake(2.0f, 22.0f, circD - 4.0f, 14.0f);
+
+    self.hiLoCircle.frame = CGRectMake(startX + pillW + gap + circD + gap, 0.0f, circD, circD);
+    self.hiLoCircle.layer.cornerRadius = circD * 0.5f;
+    self.hiLoTopLabel.frame = CGRectMake(2.0f, 7.0f, circD - 4.0f, 13.0f);
+    self.hiLoBotLabel.frame = CGRectMake(2.0f, 21.0f, circD - 4.0f, 13.0f);
+
+    [self updateBatteryBarFill];
+}
+
+- (void)updateBatteryBarFill {
+    UIDevice *dev = [UIDevice currentDevice];
+    float lvl = dev.batteryLevel;
+    if (lvl < 0.0f) lvl = 1.0f;
+    lvl = MAX(0.05f, MIN(1.0f, lvl));
+    BOOL charging = (dev.batteryState == UIDeviceBatteryStateCharging || dev.batteryState == UIDeviceBatteryStateFull);
+    self.batteryFill.frame = CGRectMake(0.0f, 0.0f, self.batteryTrack.bounds.size.width * lvl, self.batteryTrack.bounds.size.height);
+    self.batteryFill.backgroundColor = charging ? [UIColor colorWithRed:0.25f green:0.86f blue:0.44f alpha:1.0f] : [UIColor whiteColor];
+}
+
+- (void)refreshWidgets {
+    UIDevice *dev = [UIDevice currentDevice];
+    dev.batteryMonitoringEnabled = YES;
+    float lvl = dev.batteryLevel;
+    int pct = (lvl >= 0.0f) ? (int)lroundf(lvl * 100.0f) : 100;
+    BOOL charging = (dev.batteryState == UIDeviceBatteryStateCharging || dev.batteryState == UIDeviceBatteryStateFull);
+
+    self.batteryIcon.image = LM18BatteryBoltIconImage(charging);
+    self.batteryPctLabel.text = [NSString stringWithFormat:@"%d%%", pct];
+    if (charging) {
+        self.batterySubLabel.text = LM18IsVietnamese() ? @"\u0110ang s\u1ea1c" : @"Charging";
+    } else {
+        self.batterySubLabel.text = @"iPhone";
+    }
+    [self updateBatteryBarFill];
+
+    NSString *tempStr = nil;
+    NSString *hiStr = nil;
+    NSString *loStr = nil;
+    int condCode = 26;
+    if (LM18ReadWeatherData(&tempStr, &hiStr, &loStr, &condCode)) {
+        self.weatherIcon.hidden = NO;
+        self.weatherIcon.image = LM18WeatherIconForCode(condCode);
+        self.weatherTempLabel.text = tempStr;
+        if (hiStr.length > 0 && loStr.length > 0) {
+            self.hiLoTopLabel.text = [NSString stringWithFormat:@"C:%@", hiStr];
+            self.hiLoBotLabel.text = [NSString stringWithFormat:@"T:%@", loStr];
+        } else {
+            self.hiLoTopLabel.text = tempStr;
+            self.hiLoBotLabel.text = LM18IsVietnamese() ? @"H\u00f4m nay" : @"Today";
+        }
+    } else {
+        // Clean calendar & day fallback when Weather.framework cache is empty
+        NSCalendar *cal = [NSCalendar currentCalendar];
+        NSDateComponents *c = [cal components:(NSWeekdayCalendarUnit | NSDayCalendarUnit | NSMonthCalendarUnit) fromDate:[NSDate date]];
+        NSArray *shortDays = LM18IsVietnamese()
+            ? [NSArray arrayWithObjects:@"CN", @"T2", @"T3", @"T4", @"T5", @"T6", @"T7", nil]
+            : [NSArray arrayWithObjects:@"SUN", @"MON", @"TUE", @"WED", @"THU", @"FRI", @"SAT", nil];
+        NSInteger wd = c.weekday - 1;
+        NSString *wdShort = (wd >= 0 && wd < (NSInteger)shortDays.count) ? [shortDays objectAtIndex:(NSUInteger)wd] : @"";
+
+        self.weatherIcon.hidden = NO;
+        self.weatherIcon.image = LM18WeatherIconForCode(26);
+        self.weatherTempLabel.text = wdShort;
+        self.hiLoTopLabel.text = [NSString stringWithFormat:@"%ld", (long)c.day];
+        self.hiLoBotLabel.text = [NSString stringWithFormat:@"TH %ld", (long)c.month];
     }
 }
 
@@ -895,26 +1448,22 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.glassView.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.22f].CGColor;
         [self addSubview:self.glassView];
 
-        // 1:1 aligned Lock Screen wallpaper blur backdrop
         self.backdropImageView = [[UIImageView alloc] initWithFrame:self.bounds];
         self.backdropImageView.contentMode = UIViewContentModeScaleAspectFill;
         self.backdropImageView.userInteractionEnabled = NO;
         [self.glassView addSubview:self.backdropImageView];
 
-        // Subtle ambient artwork color bleed
         self.artTintView = [[UIView alloc] initWithFrame:self.bounds];
         self.artTintView.backgroundColor = [UIColor clearColor];
         self.artTintView.alpha = 0.16f;
         self.artTintView.userInteractionEnabled = NO;
         [self.glassView addSubview:self.artTintView];
 
-        // Dark frosted glass readability veil (matching iOS 17/18 Lock Screen card)
         self.darkVeilView = [[UIView alloc] initWithFrame:self.bounds];
         self.darkVeilView.backgroundColor = [UIColor colorWithRed:0.06f green:0.06f blue:0.08f alpha:0.48f];
         self.darkVeilView.userInteractionEnabled = NO;
         [self.glassView addSubview:self.darkVeilView];
 
-        // Top-left Album Artwork button
         self.artworkButton = [UIButton buttonWithType:UIButtonTypeCustom];
         self.artworkButton.clipsToBounds = YES;
         self.artworkButton.layer.cornerRadius = 9.0f;
@@ -927,7 +1476,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         [self.artworkButton addTarget:self action:@selector(onArtworkTapped:) forControlEvents:UIControlEventTouchUpInside];
         [self.glassView addSubview:self.artworkButton];
 
-        // Song Title & Artist
         self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.titleLabel.backgroundColor = [UIColor clearColor];
         self.titleLabel.textColor = [UIColor whiteColor];
@@ -946,11 +1494,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.artistLabel.text = @"";
         [self.glassView addSubview:self.artistLabel];
 
-        // Top-right 6-bar waveform
         self.waveformView = [[LM18WaveformView alloc] initWithFrame:CGRectZero];
         [self.glassView addSubview:self.waveformView];
 
-        // Scrubber Row (Elapsed - Pill Bar - Remaining)
         UIFont *timeFont = [UIFont fontWithName:@"HelveticaNeue-Medium" size:10.5f];
         if (!timeFont) timeFont = [UIFont boldSystemFontOfSize:10.5f];
 
@@ -975,7 +1521,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         [self.scrubber addTarget:self action:@selector(onScrubberReleased:) forControlEvents:UIControlEventTouchUpInside];
         [self.glassView addSubview:self.scrubber];
 
-        // Bottom Transport Controls Container
         self.transportContainer = [[UIView alloc] initWithFrame:CGRectZero];
         self.transportContainer.backgroundColor = [UIColor clearColor];
         [self.glassView addSubview:self.transportContainer];
@@ -992,14 +1537,12 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.airPlayButton = [self makeControlButtonWithImage:LM18AirPlayIconImage() alpha:0.72f action:@selector(onAirPlayTapped:)];
         [self.transportContainer addSubview:self.airPlayButton];
 
-        // Hidden MPVolumeView solely for native AirPlay route picker if external route exists
         self.hiddenRouteVolumeView = [[MPVolumeView alloc] initWithFrame:CGRectMake(-200.0f, -200.0f, 40.0f, 40.0f)];
         self.hiddenRouteVolumeView.showsVolumeSlider = NO;
         self.hiddenRouteVolumeView.showsRouteButton = YES;
         self.hiddenRouteVolumeView.alpha = 0.01f;
         [self.glassView addSubview:self.hiddenRouteVolumeView];
 
-        // Inline Volume Bar (toggled when AirPlay icon tapped & no external AirPlay device)
         self.volumeContainer = [[UIView alloc] initWithFrame:CGRectZero];
         self.volumeContainer.backgroundColor = [UIColor clearColor];
         self.volumeContainer.alpha = 0.0f;
@@ -1055,7 +1598,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.darkVeilView.frame = self.bounds;
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:22.0f].CGPath;
 
-    // Row 1: Artwork + Title/Artist + Waveform
     CGFloat waveW = 24.0f;
     self.waveformView.frame = CGRectMake(w - 14.0f - waveW, self.expandedMode ? 24.0f : 27.0f, waveW, 18.0f);
 
@@ -1079,14 +1621,12 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.artistLabel.frame = CGRectMake(textX, 37.0f, textW, 18.0f);
     }
 
-    // Row 2: Scrubber
-    CGFloat scrubY = 69.0f;
+    CGFloat scrubY = 68.0f;
     self.elapsedLabel.frame = CGRectMake(14.0f, scrubY + 6.0f, 36.0f, 14.0f);
     self.remainingLabel.frame = CGRectMake(w - 14.0f - 40.0f, scrubY + 6.0f, 40.0f, 14.0f);
     self.scrubber.frame = CGRectMake(54.0f, scrubY, MAX(60.0f, w - 112.0f), 26.0f);
 
-    // Row 3: Transport Controls & Volume Container
-    CGFloat ctrlY = 98.0f;
+    CGFloat ctrlY = 96.0f;
     CGFloat ctrlH = MAX(38.0f, h - ctrlY - 6.0f);
     self.transportContainer.frame = CGRectMake(0.0f, ctrlY, w, ctrlH);
     self.volumeContainer.frame = CGRectMake(0.0f, ctrlY, w, ctrlH);
@@ -1097,7 +1637,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.nextButton.frame      = CGRectMake(midX + 64.0f - 24.0f, 0.0f, 48.0f, ctrlH);
     self.airPlayButton.frame   = CGRectMake(w - 10.0f - 36.0f,    0.0f, 36.0f, ctrlH);
 
-    // Inline Volume layout
     self.volLowIcon.frame    = CGRectMake(14.0f, (ctrlH - 18.0f) * 0.5f, 18.0f, 18.0f);
     self.volDoneButton.frame = CGRectMake(w - 10.0f - 36.0f, 0.0f, 36.0f, ctrlH);
     self.volHighIcon.frame   = CGRectMake(w - 10.0f - 36.0f - 24.0f, (ctrlH - 18.0f) * 0.5f, 18.0f, 18.0f);
@@ -1166,8 +1705,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     }
 }
 
-#pragma mark - Button & Slider Actions
-
 - (void)onButtonDown:(UIButton *)btn {
     LM18RestartLockScreenDimTimer();
     [UIView animateWithDuration:0.08 animations:^{
@@ -1210,16 +1747,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)onScrubberReleased:(LM18PillSlider *)slider {
-    if (self.delegate) {
-        [self.delegate card:self didSeekToFraction:slider.value];
-    }
+    if (self.delegate) [self.delegate card:self didSeekToFraction:slider.value];
 }
 
 - (BOOL)tryOpenNativeAirPlaySheet {
     for (UIView *sub in self.hiddenRouteVolumeView.subviews) {
         if ([sub isKindOfClass:[UIButton class]] && !sub.hidden && sub.alpha > 0.01f) {
-            UIButton *routeBtn = (UIButton *)sub;
-            [routeBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
+            [(UIButton *)sub sendActionsForControlEvents:UIControlEventTouchUpInside];
             return YES;
         }
     }
@@ -1259,17 +1793,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.transportContainer.alpha = 1.0f;
         self.volumeContainer.alpha = 0.0f;
     }, ^(BOOL finished) {
-        if (!self.showingVolumeBar) {
-            self.volumeContainer.hidden = YES;
-        }
+        if (!self.showingVolumeBar) self.volumeContainer.hidden = YES;
     });
 }
 
 - (void)onAirPlayTapped:(UIButton *)btn {
     [self onButtonUp:btn];
-    if (!self.showingVolumeBar && [self tryOpenNativeAirPlaySheet]) {
-        return;
-    }
+    if (!self.showingVolumeBar && [self tryOpenNativeAirPlaySheet]) return;
     if (self.showingVolumeBar) {
         [self hideVolumeBarAnimated:YES];
     } else {
@@ -1282,9 +1812,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             self.transportContainer.alpha = 0.0f;
             self.volumeContainer.alpha = 1.0f;
         }, ^(BOOL finished) {
-            if (self.showingVolumeBar) {
-                self.transportContainer.hidden = YES;
-            }
+            if (self.showingVolumeBar) self.transportContainer.hidden = YES;
         });
         [self scheduleVolumeAutoHide];
     }
@@ -1292,43 +1820,51 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)onVolumeSliderChanged:(LM18PillSlider *)slider {
     [self scheduleVolumeAutoHide];
-    if (self.delegate) {
-        [self.delegate card:self didChangeVolume:slider.value];
-    }
+    if (self.delegate) [self.delegate card:self didChangeVolume:slider.value];
 }
 
 - (void)onVolumeSliderReleased:(LM18PillSlider *)slider {
     [self scheduleVolumeAutoHide];
-    if (self.delegate) {
-        [self.delegate card:self didChangeVolume:slider.value];
-    }
+    if (self.delegate) [self.delegate card:self didChangeVolume:slider.value];
 }
 
 @end
 
 // ============================================================================
-// LockMusic18 Lock Screen Coordinator (Singleton in SpringBoard)
+// Full iOS 18 Lock Screen Coordinator (Singleton in SpringBoard)
 // ============================================================================
-@interface LM18LockController : NSObject <LM18NowPlayingCardDelegate>
+@interface LM18LockController : NSObject <LM18NowPlayingCardDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, weak) SBAwayView *awayView;
+// Modern iOS 18 Lock Screen views
+@property (nonatomic, strong) LM18ClockHeaderView *clockHeaderView;
+@property (nonatomic, strong) LM18WidgetsRowView *widgetsRowView;
 @property (nonatomic, strong) LM18NowPlayingCardView *cardView;
+@property (nonatomic, strong) UIButton *flashlightButton;
+@property (nonatomic, strong) UIButton *cameraButton;
+@property (nonatomic, strong) UIView *homeBarPill;
+@property (nonatomic, strong) UIPanGestureRecognizer *unlockPan;
+// Expanded Album Art overlay
 @property (nonatomic, strong) UIView *expandedOverlay;
 @property (nonatomic, strong) UIImageView *expandedBackdropView;
 @property (nonatomic, strong) UIView *expandedDimView;
 @property (nonatomic, strong) UIView *expandedArtShadow;
 @property (nonatomic, strong) UIImageView *expandedArtView;
+// State
 @property (nonatomic, assign) BOOL isExpanded;
 @property (nonatomic, assign) BOOL isScreenAwake;
-@property (nonatomic, assign) CFAbsoluteTime unlockSuppressUntil;
+@property (nonatomic, assign) BOOL isAdjustingLayout;
+@property (nonatomic, assign) BOOL torchIsOn;
+@property (nonatomic, assign) BOOL passcodeActive;
 @property (nonatomic, assign) BOOL cardVisible;
 @property (nonatomic, assign) BOOL forceShowCard;
 @property (nonatomic, assign) BOOL notificationsActive;
-@property (nonatomic, assign) CGFloat currentCardTopY;
-@property (nonatomic, assign) CGFloat currentLockBarTopY;
-@property (nonatomic, assign) CGFloat detectedTopBarBottom;
-@property (nonatomic, strong) NSTimer *progressTimer;
-@property (nonatomic, strong) NSTimer *pendingHideTimer;
+@property (nonatomic, assign) CGFloat notifScrollOffsetY;
+@property (nonatomic, weak) UITableView *trackedBulletinTableView;
+@property (nonatomic, assign) CFAbsoluteTime unlockSuppressUntil;
 @property (nonatomic, assign) CFAbsoluteTime trackChangeGraceUntil;
+@property (nonatomic, strong) NSTimer *progressTimer;
+@property (nonatomic, strong) NSTimer *clockTimer;
+@property (nonatomic, strong) NSTimer *pendingHideTimer;
 @property (nonatomic, strong) UIImage *cachedWallpaperBlur;
 @property (nonatomic, copy) NSString *lastTrackKey;
 @property (nonatomic, copy) NSString *currentTrackTitle;
@@ -1347,13 +1883,12 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)handleDoubleTapHomeOnLockScreen;
 - (void)handleBulletinLayoutChanged;
 - (void)handleNewNotificationOrAlert;
+- (void)handleBulletinScrollViewDidScroll:(UIScrollView *)scrollView;
 - (void)refreshNowPlayingAnimated:(BOOL)animated;
-- (void)hideStockNowPlayingArtInAwayView:(SBAwayView *)awayView;
-- (BOOL)isStockNowPlayingArtView:(UIView *)view;
-- (BOOL)isStockChargingView:(UIView *)view;
-- (BOOL)shouldSuppressAwayDateTitle:(NSString *)title;
+- (void)hideStockClutterInAwayView:(SBAwayView *)awayView;
+- (BOOL)isStockClutterView:(UIView *)view;
+- (BOOL)isPasscodeView:(UIView *)view;
 - (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame;
-- (void)adjustBulletinListInAwayView:(SBAwayView *)awayView;
 @end
 
 @implementation LM18LockController
@@ -1370,9 +1905,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self = [super init];
     if (self) {
         self.isScreenAwake = YES;
-        self.currentCardTopY = 230.0f;
-        self.currentLockBarTopY = 384.0f;
-        self.detectedTopBarBottom = 116.0f;
         [self registerObserversIfNeeded];
     }
     return self;
@@ -1387,10 +1919,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [nc addObserver:self selector:@selector(onMediaNotification:) name:@"SBMediaNowPlayingPlaybackStateChangedNotification" object:nil];
     [nc addObserver:self selector:@selector(onMediaNotification:) name:MPMusicPlayerControllerNowPlayingItemDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(onMediaNotification:) name:MPMusicPlayerControllerPlaybackStateDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(onBatteryOrTimeNotification:) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(onBatteryOrTimeNotification:) name:UIDeviceBatteryStateDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(onBatteryOrTimeNotification:) name:UIApplicationSignificantTimeChangeNotification object:nil];
 
+    [UIDevice currentDevice].batteryMonitoringEnabled = YES;
     @try {
-        MPMusicPlayerController *ipod = [MPMusicPlayerController iPodMusicPlayer];
-        [ipod beginGeneratingPlaybackNotifications];
+        [[MPMusicPlayerController iPodMusicPlayer] beginGeneratingPlaybackNotifications];
     } @catch (NSException *e) {
     }
 }
@@ -1399,108 +1934,98 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [self refreshNowPlayingAnimated:YES];
 }
 
-- (BOOL)isStockNowPlayingArtView:(UIView *)view {
+- (void)onBatteryOrTimeNotification:(NSNotification *)note {
+    [self.clockHeaderView updateClockAndDate];
+    [self.widgetsRowView refreshWidgets];
+}
+
+- (BOOL)isUnlockSuppressed {
+    return (CFAbsoluteTimeGetCurrent() < self.unlockSuppressUntil);
+}
+
+#pragma mark - Stock View Classification & Hiding
+
+- (BOOL)isPasscodeView:(UIView *)view {
     if (!view) return NO;
-    NSString *clsName = NSStringFromClass([view class]);
-    if (!clsName || [clsName hasPrefix:@"LM18"]) return NO;
-    if ([clsName rangeOfString:@"NowPlayingArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-    if ([clsName rangeOfString:@"AlbumArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    NSString *cls = NSStringFromClass([view class]);
+    if (!cls || [cls hasPrefix:@"LM18"]) return NO;
+    return ([cls rangeOfString:@"DeviceLockView" options:NSCaseInsensitiveSearch].location != NSNotFound);
+}
+
+- (BOOL)isStockClutterView:(UIView *)view {
+    if (!view) return NO;
+    NSString *cls = NSStringFromClass([view class]);
+    if (!cls || [cls hasPrefix:@"LM18"]) return NO;
+    if ([cls rangeOfString:@"NowPlayingArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if ([cls rangeOfString:@"AlbumArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if ([cls rangeOfString:@"ChargingView" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if ([cls rangeOfString:@"BatteryCharging" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     return NO;
 }
 
-- (BOOL)isStockChargingView:(UIView *)view {
-    if (!view) return NO;
-    NSString *clsName = NSStringFromClass([view class]);
-    if (!clsName || [clsName hasPrefix:@"LM18"]) return NO;
-    if ([clsName rangeOfString:@"ChargingView" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-    if ([clsName rangeOfString:@"BatteryCharging" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
-    return NO;
+- (BOOL)isOwnView:(UIView *)v {
+    return (v == self.clockHeaderView ||
+            v == self.widgetsRowView ||
+            v == self.cardView ||
+            v == self.flashlightButton ||
+            v == self.cameraButton ||
+            v == self.homeBarPill ||
+            v == self.expandedOverlay);
 }
 
-- (UIView *)stockNowPlayingArtViewInAwayView:(SBAwayView *)awayView {
-    if (!awayView) return nil;
-    NSArray *keys = [NSArray arrayWithObjects:@"_nowPlayingArtView", @"_albumArtView", @"_artView", nil];
+- (void)hideStockClutterInAwayView:(SBAwayView *)awayView {
+    if (!awayView) return;
+
+    // Hide stock iOS 6 dark clock bar & bottom Slide-to-Unlock bar (keep alive in hierarchy!)
+    NSArray *keys = [NSArray arrayWithObjects:@"_dateView", @"_lockBar", @"_nowPlayingArtView", @"_albumArtView", @"_chargingView", nil];
     for (NSString *k in keys) {
         @try {
-            id v = [awayView valueForKey:k];
-            if ([v isKindOfClass:[UIView class]]) {
-                return (UIView *)v;
+            id obj = [awayView valueForKey:k];
+            if ([obj isKindOfClass:[UIView class]]) {
+                UIView *v = (UIView *)obj;
+                v.alpha = 0.0f;
+                v.userInteractionEnabled = NO;
+                if ([k isEqualToString:@"_nowPlayingArtView"] || [k isEqualToString:@"_albumArtView"] || [k isEqualToString:@"_chargingView"]) {
+                    v.hidden = YES;
+                }
             }
         } @catch (NSException *e) {
         }
     }
+
+    BOOL foundVisiblePasscode = NO;
     for (UIView *sub in awayView.subviews) {
-        if ([self isStockNowPlayingArtView:sub]) return sub;
-    }
-    return nil;
-}
-
-- (UIView *)lockBarInAwayView:(SBAwayView *)awayView {
-    if (!awayView) return nil;
-    if ([awayView respondsToSelector:@selector(lockBar)]) {
-        UIView *lb = [awayView lockBar];
-        if (lb) return lb;
-    }
-    @try {
-        id v = [awayView valueForKey:@"_lockBar"];
-        if ([v isKindOfClass:[UIView class]]) {
-            return (UIView *)v;
-        }
-    } @catch (NSException *e) {
-    }
-    return nil;
-}
-
-- (void)hideStockArtRecursivelyInView:(UIView *)root depth:(int)depth {
-    if (!root || depth > 2) return;
-    for (UIView *sub in root.subviews) {
-        if (sub == self.cardView || sub == self.expandedOverlay) continue;
-        if ([self isStockNowPlayingArtView:sub] || [self isStockChargingView:sub]) {
+        if ([self isOwnView:sub]) continue;
+        if ([self isPasscodeView:sub]) {
+            if (!sub.hidden && sub.alpha > 0.05f) foundVisiblePasscode = YES;
+        } else if ([self isStockClutterView:sub]) {
             sub.hidden = YES;
             sub.alpha = 0.0f;
-        } else if (depth < 2) {
-            [self hideStockArtRecursivelyInView:sub depth:(depth + 1)];
         }
+    }
+    if (foundVisiblePasscode != self.passcodeActive) {
+        self.passcodeActive = foundVisiblePasscode;
+        [self updateOwnViewsVisibilityForPasscode];
     }
 }
 
-- (void)hideStockNowPlayingArtInAwayView:(SBAwayView *)awayView {
-    if (!awayView) return;
-    UIView *artView = [self stockNowPlayingArtViewInAwayView:awayView];
-    if (artView) {
-        artView.hidden = YES;
-        artView.alpha = 0.0f;
+- (void)updateOwnViewsVisibilityForPasscode {
+    BOOL hideAll = (self.passcodeActive || [self isUnlockSuppressed]);
+    self.clockHeaderView.hidden = hideAll;
+    self.widgetsRowView.hidden = hideAll;
+    self.flashlightButton.hidden = hideAll;
+    self.cameraButton.hidden = hideAll;
+    self.homeBarPill.hidden = hideAll;
+    if (hideAll) {
+        self.cardView.hidden = YES;
+        self.expandedOverlay.hidden = YES;
+    } else {
+        self.cardView.hidden = !self.cardVisible;
+        self.expandedOverlay.hidden = !self.isExpanded;
     }
-    @try {
-        id ch = [awayView valueForKey:@"_chargingView"];
-        if ([ch isKindOfClass:[UIView class]]) {
-            UIView *cv = (UIView *)ch;
-            cv.hidden = YES;
-            cv.alpha = 0.0f;
-        }
-    } @catch (NSException *e) {
-    }
-    [self hideStockArtRecursivelyInView:awayView depth:0];
 }
 
-- (CGFloat)topBarBottomInAwayView:(SBAwayView *)awayView {
-    if (awayView) {
-        UIView *dv = nil;
-        @try {
-            id v = [awayView valueForKey:@"_dateView"];
-            if ([v isKindOfClass:[UIView class]]) dv = (UIView *)v;
-        } @catch (NSException *e) {
-        }
-        if (dv && !dv.hidden && dv.frame.size.height >= 40.0f) {
-            CGFloat b = dv.frame.origin.y + dv.frame.size.height;
-            if (b >= 70.0f && b <= 170.0f) {
-                self.detectedTopBarBottom = b;
-                return b;
-            }
-        }
-    }
-    return (self.detectedTopBarBottom >= 70.0f && self.detectedTopBarBottom <= 170.0f) ? self.detectedTopBarBottom : 116.0f;
-}
+#pragma mark - Notification List Discovery & Unified Scroll Sync
 
 - (UITableView *)findTableViewInView:(UIView *)root depth:(int)depth {
     if (!root || depth > 3) return nil;
@@ -1515,6 +2040,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (UIView *)bulletinListViewInAwayView:(SBAwayView *)awayView {
     if (!awayView) return nil;
     for (UIView *sub in awayView.subviews) {
+        if ([self isOwnView:sub]) continue;
         NSString *clsName = NSStringFromClass([sub class]);
         if (clsName && [clsName rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             return sub;
@@ -1528,6 +2054,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (!bv || bv.hidden || bv.alpha <= 0.05f || bv.superview == nil) return NO;
     UITableView *tv = [self findTableViewInView:bv depth:0];
     if (tv) {
+        self.trackedBulletinTableView = tv;
         NSInteger totalRows = 0;
         NSInteger sections = [tv numberOfSections];
         for (NSInteger s = 0; s < sections; s++) {
@@ -1538,51 +2065,58 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     return (bv.bounds.size.height > 10.0f);
 }
 
-- (BOOL)isUnlockSuppressed {
-    return (CFAbsoluteTimeGetCurrent() < self.unlockSuppressUntil);
+- (CGRect)bulletinZoneRectForBounds:(CGRect)bounds {
+    CGFloat w = bounds.size.width;
+    CGFloat h = bounds.size.height;
+    BOOL tall = (h >= 520.0f);
+    CGFloat widgetsBottom = tall ? 186.0f : 164.0f;
+    CGFloat bottomButtonsTop = h - 66.0f;
+
+    if (self.cardVisible && !self.isExpanded && ![self isUnlockSuppressed]) {
+        CGFloat cardH = 142.0f;
+        CGFloat topY = widgetsBottom + 4.0f + cardH + 6.0f - MIN(self.notifScrollOffsetY, cardH + 10.0f);
+        topY = MAX(widgetsBottom - 2.0f, topY);
+        CGFloat availH = MAX(68.0f, bottomButtonsTop - 6.0f - topY);
+        return CGRectMake(0.0f, floorf((float)topY), w, floorf((float)availH));
+    }
+    CGFloat topY = widgetsBottom + 6.0f;
+    CGFloat availH = MAX(80.0f, bottomButtonsTop - 6.0f - topY);
+    return CGRectMake(0.0f, floorf((float)topY), w, floorf((float)availH));
 }
 
 - (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame {
-    // Capture SpringBoard's native top origin (just below clock/weather bar) before shifting down
-    if (frame.origin.y >= 70.0f && frame.origin.y <= 170.0f) {
-        self.detectedTopBarBottom = frame.origin.y;
-    }
-    if (!self.cardVisible || [self isUnlockSuppressed]) return frame;
-
-    CGFloat topY = [self topBarBottomInAwayView:self.awayView];
-    CGFloat cardH = 144.0f;
-    CGFloat cardBottom = floorf((float)(topY + 6.0f + cardH));
-    CGFloat desiredY = cardBottom + 6.0f;
-
-    CGFloat lockBottom = (self.currentLockBarTopY > desiredY + 44.0f) ? self.currentLockBarTopY : (frame.origin.y + frame.size.height);
-    if (lockBottom > desiredY + 44.0f) {
-        frame.origin.y = desiredY;
-        frame.size.height = lockBottom - desiredY;
-    }
-    return frame;
+    if (self.passcodeActive || [self isUnlockSuppressed]) return frame;
+    CGRect sb = (self.awayView && self.awayView.bounds.size.width >= 100.0f) ? self.awayView.bounds : [UIScreen mainScreen].bounds;
+    return [self bulletinZoneRectForBounds:sb];
 }
 
-- (void)adjustBulletinListInAwayView:(SBAwayView *)awayView {
-    if (!awayView) return;
-    UIView *bv = [self bulletinListViewInAwayView:awayView];
-    if (!bv) return;
-    if (self.cardVisible && ![self isUnlockSuppressed] && [self hasVisibleNotificationsInAwayView:awayView]) {
-        CGRect f = bv.frame;
-        CGRect adj = [self adjustedFrameForBulletinListView:bv proposedFrame:f];
-        if (fabsf((float)(adj.origin.y - f.origin.y)) > 0.5f || fabsf((float)(adj.size.height - f.size.height)) > 0.5f) {
-            bv.frame = adj;
-        }
-        bv.clipsToBounds = YES;
-    }
+- (void)handleBulletinScrollViewDidScroll:(UIScrollView *)scrollView {
+    if (!scrollView || scrollView != self.trackedBulletinTableView) return;
+    if (!self.cardVisible || self.isExpanded || self.passcodeActive || [self isUnlockSuppressed]) return;
+    if (self.isAdjustingLayout) return;
+
+    CGFloat offY = MAX(0.0f, scrollView.contentOffset.y);
+    if (fabsf((float)(offY - self.notifScrollOffsetY)) < 0.5f) return;
+    self.notifScrollOffsetY = offY;
+
+    // Smoothly push Music Card & Widgets upward & fade as user scrolls up into notifications!
+    CGFloat shift = MIN(152.0f, offY);
+    CGFloat cardFade = MAX(0.0f, 1.0f - (shift / 120.0f));
+    CGFloat widgetFade = MAX(0.0f, 1.0f - (shift / 70.0f));
+
+    self.cardView.transform = CGAffineTransformMakeTranslation(0.0f, -shift);
+    self.cardView.alpha = cardFade;
+    self.widgetsRowView.transform = CGAffineTransformMakeTranslation(0.0f, -(shift * 0.45f));
+    self.widgetsRowView.alpha = widgetFade;
 }
 
 - (void)handleBulletinLayoutChanged {
-    if (!self.awayView || [self isUnlockSuppressed]) return;
+    if (!self.awayView || [self isUnlockSuppressed] || self.isAdjustingLayout) return;
     [self layoutForAwayView:self.awayView];
     __weak LM18LockController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         LM18LockController *ss = weakSelf;
-        if (ss && ss.awayView && ![ss isUnlockSuppressed]) {
+        if (ss && ss.awayView && ![ss isUnlockSuppressed] && !ss.isAdjustingLayout) {
             [ss layoutForAwayView:ss.awayView];
         }
     });
@@ -1595,34 +2129,45 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [self handleBulletinLayoutChanged];
 }
 
-- (BOOL)shouldSuppressAwayDateTitle:(NSString *)title {
-    if (title.length == 0) return NO;
-    if (self.currentTrackTitle.length > 0 && [title isEqualToString:self.currentTrackTitle]) {
-        return YES;
-    }
-    SBMediaController *mc = [self mediaController];
-    if (mc && [mc respondsToSelector:@selector(nowPlayingTitle)]) {
-        NSString *npTitle = [mc nowPlayingTitle];
-        if (npTitle.length > 0 && [title isEqualToString:npTitle]) {
-            return YES;
-        }
-    }
-    return NO;
+#pragma mark - View Creation, Layout & Z-Order (Loop-Safe)
+
+- (UIButton *)makeBottomCircleButtonWithImage:(UIImage *)img action:(SEL)action {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn.backgroundColor = [UIColor colorWithRed:0.08f green:0.08f blue:0.11f alpha:0.46f];
+    btn.layer.cornerRadius = 22.0f;
+    btn.layer.borderWidth = 0.5f;
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.20f].CGColor;
+    btn.showsTouchWhenHighlighted = NO;
+    btn.adjustsImageWhenHighlighted = NO;
+    [btn setImage:img forState:UIControlStateNormal];
+    [btn addTarget:self action:@selector(onCircleBtnDown:) forControlEvents:UIControlEventTouchDown];
+    [btn addTarget:self action:@selector(onCircleBtnUp:) forControlEvents:(UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return btn;
 }
 
 - (void)ensureViewsInAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
     if (self.awayView != awayView) {
+        [self.clockHeaderView removeFromSuperview];
+        [self.widgetsRowView removeFromSuperview];
         [self.cardView removeFromSuperview];
+        [self.flashlightButton removeFromSuperview];
+        [self.cameraButton removeFromSuperview];
+        [self.homeBarPill removeFromSuperview];
         [self.expandedOverlay removeFromSuperview];
+        if (self.unlockPan && self.unlockPan.view) {
+            [self.unlockPan.view removeGestureRecognizer:self.unlockPan];
+        }
         self.awayView = awayView;
         self.isExpanded = NO;
+        self.notifScrollOffsetY = 0.0f;
     }
 
-    if (!self.expandedOverlay) {
-        CGRect sb = awayView.bounds;
-        if (sb.size.width < 100.0f) sb = [UIScreen mainScreen].bounds;
+    CGRect sb = awayView.bounds;
+    if (sb.size.width < 100.0f) sb = [UIScreen mainScreen].bounds;
 
+    if (!self.expandedOverlay) {
         self.expandedOverlay = [[UIView alloc] initWithFrame:sb];
         self.expandedOverlay.backgroundColor = [UIColor clearColor];
         self.expandedOverlay.alpha = 0.0f;
@@ -1658,103 +2203,167 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         [self.expandedOverlay addGestureRecognizer:collapseTap];
     }
 
+    if (!self.clockHeaderView) {
+        self.clockHeaderView = [[LM18ClockHeaderView alloc] initWithFrame:CGRectMake(0.0f, 22.0f, sb.size.width, 100.0f)];
+    }
+    if (!self.widgetsRowView) {
+        self.widgetsRowView = [[LM18WidgetsRowView alloc] initWithFrame:CGRectMake(0.0f, 122.0f, sb.size.width, 42.0f)];
+    }
     if (!self.cardView) {
-        self.cardView = [[LM18NowPlayingCardView alloc] initWithFrame:CGRectMake(10.0f, 230.0f, 300.0f, 144.0f)];
+        self.cardView = [[LM18NowPlayingCardView alloc] initWithFrame:CGRectMake(10.0f, 258.0f, sb.size.width - 20.0f, 142.0f)];
         self.cardView.delegate = self;
         self.cardView.alpha = 0.0f;
         self.cardView.hidden = YES;
     }
-
-    UIView *lockBar = [self lockBarInAwayView:awayView];
-    if (self.expandedOverlay.superview != awayView) {
-        if (lockBar && lockBar.superview == awayView) {
-            [awayView insertSubview:self.expandedOverlay belowSubview:lockBar];
-        } else {
-            [awayView addSubview:self.expandedOverlay];
-        }
+    if (!self.flashlightButton) {
+        self.flashlightButton = [self makeBottomCircleButtonWithImage:LM18FlashlightIconImage([UIColor whiteColor]) action:@selector(onFlashlightTapped:)];
     }
-    if (self.cardView.superview != awayView) {
-        if (lockBar && lockBar.superview == awayView) {
-            [awayView insertSubview:self.cardView belowSubview:lockBar];
-        } else {
-            [awayView addSubview:self.cardView];
-        }
+    if (!self.cameraButton) {
+        self.cameraButton = [self makeBottomCircleButtonWithImage:LM18CameraIconImage() action:@selector(onCameraTapped:)];
+    }
+    if (!self.homeBarPill) {
+        self.homeBarPill = [[UIView alloc] initWithFrame:CGRectZero];
+        self.homeBarPill.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.88f];
+        self.homeBarPill.layer.cornerRadius = 2.25f;
+        self.homeBarPill.userInteractionEnabled = NO;
+    }
+
+    if (self.expandedOverlay.superview != awayView) [awayView addSubview:self.expandedOverlay];
+    if (self.clockHeaderView.superview != awayView) [awayView addSubview:self.clockHeaderView];
+    if (self.widgetsRowView.superview != awayView) [awayView addSubview:self.widgetsRowView];
+    if (self.cardView.superview != awayView) [awayView addSubview:self.cardView];
+    if (self.flashlightButton.superview != awayView) [awayView addSubview:self.flashlightButton];
+    if (self.cameraButton.superview != awayView) [awayView addSubview:self.cameraButton];
+    if (self.homeBarPill.superview != awayView) [awayView addSubview:self.homeBarPill];
+
+    if (!self.unlockPan) {
+        self.unlockPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onUnlockPan:)];
+        self.unlockPan.delegate = self;
+        self.unlockPan.cancelsTouchesInView = NO;
+    }
+    if (self.unlockPan.view != awayView) {
+        [awayView addGestureRecognizer:self.unlockPan];
     }
 }
 
 - (void)attachToAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
     self.unlockSuppressUntil = 0.0;
+    self.passcodeActive = NO;
+    self.notifScrollOffsetY = 0.0f;
     [self ensureViewsInAwayView:awayView];
-    self.cardView.transform = CGAffineTransformIdentity;
-    [self hideStockNowPlayingArtInAwayView:awayView];
+    [self resetOwnTransforms];
+    [self hideStockClutterInAwayView:awayView];
+    [self updateOwnViewsVisibilityForPasscode];
+    [self.clockHeaderView updateClockAndDate];
+    [self.widgetsRowView refreshWidgets];
     [self layoutForAwayView:awayView];
     [self captureWallpaperBackdropIfNeeded:YES];
     [self refreshNowPlayingAnimated:NO];
+    [self startClockTimer];
+}
+
+- (void)resetOwnTransforms {
+    self.clockHeaderView.transform = CGAffineTransformIdentity;
+    self.clockHeaderView.alpha = 1.0f;
+    self.widgetsRowView.transform = CGAffineTransformIdentity;
+    self.widgetsRowView.alpha = 1.0f;
+    self.cardView.transform = CGAffineTransformIdentity;
+    self.flashlightButton.transform = CGAffineTransformIdentity;
+    self.flashlightButton.alpha = 1.0f;
+    self.cameraButton.transform = CGAffineTransformIdentity;
+    self.cameraButton.alpha = 1.0f;
+    self.homeBarPill.transform = CGAffineTransformIdentity;
+    self.homeBarPill.alpha = 1.0f;
 }
 
 - (void)layoutForAwayView:(SBAwayView *)awayView {
-    if (!awayView || !self.cardView) return;
+    if (!awayView || !self.cardView || self.isAdjustingLayout) return;
+    self.isAdjustingLayout = YES;
+
     CGRect bounds = awayView.bounds;
     if (bounds.size.width < 100.0f || bounds.size.height < 100.0f) {
         bounds = [UIScreen mainScreen].bounds;
     }
     CGFloat w = bounds.size.width;
     CGFloat h = bounds.size.height;
+    BOOL tall = (h >= 520.0f);
 
-    UIView *lockBar = [self lockBarInAwayView:awayView];
-    CGFloat lockBarTop = h - 96.0f;
-    if (lockBar && lockBar.frame.origin.y >= 240.0f && lockBar.frame.origin.y <= h - 40.0f) {
-        lockBarTop = lockBar.frame.origin.y;
+    // 1. Header (Padlock + Date + Bold iOS 18 Clock)
+    CGFloat headerY = tall ? 28.0f : 22.0f;
+    CGFloat headerH = tall ? 114.0f : 98.0f;
+    if (CGAffineTransformIsIdentity(self.clockHeaderView.transform)) {
+        self.clockHeaderView.frame = CGRectMake(0.0f, headerY, w, headerH);
     }
-    self.currentLockBarTopY = lockBarTop;
 
+    // 2. Widgets Row (Battery Pill + Weather Circles)
+    CGFloat widgetsY = headerY + headerH + 2.0f;
+    CGFloat widgetsH = 42.0f;
+    if (CGAffineTransformIsIdentity(self.widgetsRowView.transform)) {
+        self.widgetsRowView.frame = CGRectMake(0.0f, widgetsY, w, widgetsH);
+    }
+
+    // 3. Bottom Controls (Flashlight + Camera + Home Bar)
+    CGFloat btnD = 44.0f;
+    CGFloat btnY = h - btnD - 20.0f;
+    if (CGAffineTransformIsIdentity(self.flashlightButton.transform)) {
+        self.flashlightButton.frame = CGRectMake(26.0f, btnY, btnD, btnD);
+    }
+    if (CGAffineTransformIsIdentity(self.cameraButton.transform)) {
+        self.cameraButton.frame = CGRectMake(w - 26.0f - btnD, btnY, btnD, btnD);
+    }
+    CGFloat barW = 124.0f;
+    if (CGAffineTransformIsIdentity(self.homeBarPill.transform)) {
+        self.homeBarPill.frame = CGRectMake(floorf((float)((w - barW) * 0.5f)), h - 10.0f, barW, 4.5f);
+    }
+
+    // 4. Music Card (Low above buttons when no notifications; High below widgets when notifications exist)
     BOOL hasNotifs = [self hasVisibleNotificationsInAwayView:awayView];
     BOOL notifStateChanged = (hasNotifs != self.notificationsActive);
     self.notificationsActive = hasNotifs;
+    if (!hasNotifs) {
+        self.notifScrollOffsetY = 0.0f;
+    }
 
-    CGFloat cardH = 144.0f;
+    CGFloat cardH = 142.0f;
     CGFloat cardW = w - 20.0f;
     CGFloat cardX = 10.0f;
-    CGFloat cardY = floorf((float)(lockBarTop - 10.0f - cardH));
+    CGFloat lowCardY = floorf((float)(btnY - 14.0f - cardH));
+    CGFloat cardY = lowCardY;
     if (hasNotifs && !self.isExpanded) {
-        CGFloat topY = [self topBarBottomInAwayView:awayView];
-        cardY = floorf((float)(topY + 6.0f));
+        cardY = floorf((float)(widgetsY + widgetsH + 6.0f));
     }
-    self.currentCardTopY = cardY;
 
-    // Only set frame when not transformed
     CGRect targetCardFrame = CGRectMake(cardX, cardY, cardW, cardH);
     UIImage *cardBg = (self.isExpanded && self.cachedArtBlur) ? self.cachedArtBlur : self.cachedWallpaperBlur;
     if (CGAffineTransformIsIdentity(self.cardView.transform)) {
         if (notifStateChanged && self.cardVisible && !self.cardView.hidden) {
             LM18FluidAnimate(0.30, ^{
                 self.cardView.frame = targetCardFrame;
-                if (cardBg) {
-                    [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
-                }
+                if (cardBg) [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
             }, nil);
         } else {
-            self.cardView.frame = targetCardFrame;
-            if (cardBg) {
-                [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
+            if (!CGRectEqualToRect(self.cardView.frame, targetCardFrame)) {
+                self.cardView.frame = targetCardFrame;
             }
+            if (cardBg) [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
         }
     } else if (cardBg) {
         [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
     }
 
+    // 5. Expanded Album Art overlay geometry (cleanly below clock, above low music card)
     if (self.expandedOverlay) {
         self.expandedOverlay.frame = bounds;
         self.expandedBackdropView.frame = bounds;
         self.expandedDimView.frame = bounds;
 
-        CGFloat lowCardY = floorf((float)(lockBarTop - 10.0f - cardH));
-        CGFloat availH = MAX(140.0f, lowCardY - 28.0f);
-        CGFloat artSide = floorf((float)MIN(w - 64.0f, availH - 16.0f));
-        artSide = MAX(130.0f, MIN(220.0f, artSide));
+        CGFloat artTopMin = headerY + headerH - 4.0f;
+        CGFloat availH = MAX(120.0f, lowCardY - artTopMin - 12.0f);
+        CGFloat artSide = floorf((float)MIN(w - 72.0f, availH));
+        artSide = MAX(120.0f, MIN(220.0f, artSide));
         CGFloat artX = floorf((float)((w - artSide) * 0.5f));
-        CGFloat artY = floorf((float)(24.0f + (availH - artSide) * 0.5f));
+        CGFloat artY = floorf((float)(artTopMin + (availH - artSide) * 0.5f));
         if (CGAffineTransformIsIdentity(self.expandedArtShadow.transform)) {
             self.expandedArtShadow.frame = CGRectMake(artX, artY, artSide, artSide);
             self.expandedArtView.frame = self.expandedArtShadow.bounds;
@@ -1762,34 +2371,248 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         }
     }
 
-    // Ensure card stays directly above expandedOverlay and below lockBar
-    if (lockBar && lockBar.superview == awayView) {
-        if (self.expandedOverlay.superview == awayView) {
-            [awayView insertSubview:self.expandedOverlay belowSubview:lockBar];
+    // 6. Position Bulletin List safely (only mutate if frame actually differs — prevents recursion!)
+    UIView *bv = [self bulletinListViewInAwayView:awayView];
+    if (bv && hasNotifs && !self.passcodeActive && ![self isUnlockSuppressed]) {
+        CGRect targetBV = [self bulletinZoneRectForBounds:bounds];
+        if (fabsf((float)(bv.frame.origin.y - targetBV.origin.y)) > 1.0f ||
+            fabsf((float)(bv.frame.size.height - targetBV.size.height)) > 1.0f) {
+            bv.frame = targetBV;
         }
-        if (self.cardView.superview == awayView) {
-            [awayView insertSubview:self.cardView belowSubview:lockBar];
+        bv.clipsToBounds = YES;
+    }
+
+    // 7. Keep Passcode view (if any) strictly above our views — only reorder if needed!
+    for (UIView *sub in awayView.subviews) {
+        if ([self isPasscodeView:sub] && sub != [awayView.subviews lastObject]) {
+            [awayView bringSubviewToFront:sub];
+            break;
         }
     }
-    [self adjustBulletinListInAwayView:awayView];
+
+    self.isAdjustingLayout = NO;
 }
 
 - (void)captureWallpaperBackdropIfNeeded:(BOOL)force {
     if (!self.awayView) return;
     if (!force && self.cachedWallpaperBlur) return;
 
-    [self hideStockNowPlayingArtInAwayView:self.awayView];
-    UIView *stockArt = [self stockNowPlayingArtViewInAwayView:self.awayView];
-    UIImage *blur = LM18BlurredLockWallpaper(self.awayView, self.cardView, self.expandedOverlay, stockArt);
+    [self hideStockClutterInAwayView:self.awayView];
+    NSMutableArray *toHide = [NSMutableArray array];
+    if (self.clockHeaderView) [toHide addObject:self.clockHeaderView];
+    if (self.widgetsRowView) [toHide addObject:self.widgetsRowView];
+    if (self.cardView) [toHide addObject:self.cardView];
+    if (self.flashlightButton) [toHide addObject:self.flashlightButton];
+    if (self.cameraButton) [toHide addObject:self.cameraButton];
+    if (self.homeBarPill) [toHide addObject:self.homeBarPill];
+    if (self.expandedOverlay) [toHide addObject:self.expandedOverlay];
+    UIView *bv = [self bulletinListViewInAwayView:self.awayView];
+    if (bv) [toHide addObject:bv];
+
+    UIImage *blur = LM18BlurredLockWallpaper(self.awayView, toHide);
     if (blur) {
         self.cachedWallpaperBlur = blur;
         CGRect sb = self.awayView.bounds;
         if (sb.size.width < 100.0f) sb = [UIScreen mainScreen].bounds;
-        [self.cardView updateBackdropImage:blur screenBounds:sb];
+        if (!self.isExpanded) {
+            [self.cardView updateBackdropImage:blur screenBounds:sb];
+        }
     }
 }
 
-#pragma mark - Now Playing Extraction (SBMediaController + MPMusicPlayerController)
+#pragma mark - Swipe-Up-To-Unlock Gesture + Flashlight + Camera
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if (gestureRecognizer != self.unlockPan) return YES;
+    if (self.passcodeActive || [self isUnlockSuppressed]) return NO;
+
+    UIView *hit = touch.view;
+    if (hit && ([hit isKindOfClass:[UIControl class]] || [hit isDescendantOfView:self.cardView] ||
+                hit == self.flashlightButton || hit == self.cameraButton)) {
+        return NO;
+    }
+
+    CGPoint pt = [touch locationInView:self.awayView];
+    CGFloat h = self.awayView ? self.awayView.bounds.size.height : [UIScreen mainScreen].bounds.size.height;
+    // Always allow swipe-up-to-unlock from the bottom 58pt Home Bar zone
+    if (pt.y >= h - 58.0f) return YES;
+
+    // Otherwise yield touches inside the notification list so scrolling works naturally
+    UIView *bv = [self bulletinListViewInAwayView:self.awayView];
+    if (bv && !bv.hidden && bv.alpha > 0.05f && CGRectContainsPoint(bv.frame, pt)) {
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer != self.unlockPan) return YES;
+    CGPoint vel = [self.unlockPan velocityInView:self.awayView];
+    // Require predominantly upward drag
+    return (vel.y < -15.0f && fabsf((float)vel.y) >= fabsf((float)vel.x) * 0.8f);
+}
+
+- (void)performNativeUnlock {
+    // Prefer stock lockBar unlock / attemptUnlock so Passcode security is 100% respected!
+    if (self.awayView) {
+        UIView *lb = nil;
+        if ([self.awayView respondsToSelector:@selector(lockBar)]) {
+            lb = [self.awayView lockBar];
+        } else {
+            @try { lb = [self.awayView valueForKey:@"_lockBar"]; } @catch (NSException *e) {}
+        }
+        if (lb && [lb respondsToSelector:@selector(unlock)]) {
+            [(SBAwayLockBar *)lb unlock];
+            return;
+        }
+    }
+    Class acCls = NSClassFromString(@"SBAwayController");
+    if (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)]) {
+        SBAwayController *ac = [acCls sharedAwayControllerIfExists];
+        if (ac) {
+            if ([ac respondsToSelector:@selector(attemptUnlock)]) {
+                [ac attemptUnlock];
+                return;
+            }
+            BOOL lockedWithPasscode = ([ac respondsToSelector:@selector(isDeviceLockedOrBlocked)] && [ac isDeviceLockedOrBlocked]);
+            if (!lockedWithPasscode && [ac respondsToSelector:@selector(unlockWithSound:)]) {
+                [ac unlockWithSound:YES];
+                return;
+            }
+        }
+    }
+}
+
+- (void)onUnlockPan:(UIPanGestureRecognizer *)pan {
+    if (!self.awayView || self.passcodeActive || [self isUnlockSuppressed]) return;
+    CGPoint tr = [pan translationInView:self.awayView];
+    CGPoint vel = [pan velocityInView:self.awayView];
+    CGFloat h = MAX(320.0f, self.awayView.bounds.size.height);
+
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        LM18RestartLockScreenDimTimer();
+        return;
+    }
+
+    if (pan.state == UIGestureRecognizerStateChanged) {
+        CGFloat dy = MAX(0.0f, -tr.y);
+        CGFloat progress = MIN(1.0f, dy / (h * 0.45f));
+        CGFloat ty = -dy * 0.65f;
+        CGFloat alpha = MAX(0.35f, 1.0f - progress * 0.55f);
+
+        CGAffineTransform shift = CGAffineTransformMakeTranslation(0.0f, ty);
+        self.clockHeaderView.transform = shift;
+        self.clockHeaderView.alpha = alpha;
+        self.widgetsRowView.transform = shift;
+        self.widgetsRowView.alpha = self.isExpanded ? 0.0f : alpha;
+        if (self.cardVisible) {
+            self.cardView.transform = shift;
+            self.cardView.alpha = alpha;
+        }
+        self.flashlightButton.transform = shift;
+        self.flashlightButton.alpha = alpha;
+        self.cameraButton.transform = shift;
+        self.cameraButton.alpha = alpha;
+        self.homeBarPill.transform = CGAffineTransformConcat(
+            CGAffineTransformMakeScale(1.08f, 1.0f),
+            CGAffineTransformMakeTranslation(0.0f, MAX(-24.0f, ty * 0.25f)));
+        return;
+    }
+
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        CGFloat dy = MAX(0.0f, -tr.y);
+        BOOL shouldUnlock = (pan.state == UIGestureRecognizerStateEnded) &&
+                            (dy >= 66.0f || (vel.y <= -400.0f && dy >= 22.0f));
+        if (shouldUnlock) {
+            [self handleUnlockStarting];
+            [self performNativeUnlock];
+        } else {
+            LM18FluidAnimate(0.30, ^{
+                [self resetOwnTransforms];
+                if (self.isExpanded) self.widgetsRowView.alpha = 0.0f;
+                if (!self.cardVisible) self.cardView.alpha = 0.0f;
+            }, nil);
+        }
+    }
+}
+
+- (void)onCircleBtnDown:(UIButton *)btn {
+    LM18RestartLockScreenDimTimer();
+    [UIView animateWithDuration:0.08 animations:^{
+        btn.transform = CGAffineTransformMakeScale(0.88f, 0.88f);
+    }];
+}
+
+- (void)onCircleBtnUp:(UIButton *)btn {
+    LM18FluidAnimate(0.22, ^{
+        btn.transform = CGAffineTransformIdentity;
+    }, nil);
+}
+
+- (void)setTorchEnabled:(BOOL)enabled {
+    @try {
+        AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        if (device && [device hasTorch]) {
+            NSError *err = nil;
+            if ([device lockForConfiguration:&err]) {
+                [device setTorchMode:(enabled ? AVCaptureTorchModeOn : AVCaptureTorchModeOff)];
+                [device unlockForConfiguration];
+                self.torchIsOn = enabled;
+            }
+        }
+    } @catch (NSException *e) {
+        self.torchIsOn = NO;
+    }
+
+    [UIView animateWithDuration:0.18 animations:^{
+        if (self.torchIsOn) {
+            self.flashlightButton.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.92f];
+            [self.flashlightButton setImage:LM18FlashlightIconImage([UIColor colorWithWhite:0.10f alpha:1.0f]) forState:UIControlStateNormal];
+        } else {
+            self.flashlightButton.backgroundColor = [UIColor colorWithRed:0.08f green:0.08f blue:0.11f alpha:0.46f];
+            [self.flashlightButton setImage:LM18FlashlightIconImage([UIColor whiteColor]) forState:UIControlStateNormal];
+        }
+    }];
+}
+
+- (void)onFlashlightTapped:(UIButton *)btn {
+    [self onCircleBtnUp:btn];
+    [self setTorchEnabled:!self.torchIsOn];
+}
+
+- (void)onCameraTapped:(UIButton *)btn {
+    [self onCircleBtnUp:btn];
+    if (self.torchIsOn) [self setTorchEnabled:NO];
+
+    Class acCls = NSClassFromString(@"SBAwayController");
+    if (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)]) {
+        SBAwayController *ac = [acCls sharedAwayControllerIfExists];
+        if (ac && [ac respondsToSelector:@selector(activateCamera)]) {
+            [ac activateCamera];
+            return;
+        }
+    }
+    if (self.awayView && [self.awayView respondsToSelector:@selector(activateCamera)]) {
+        [self.awayView activateCamera];
+        return;
+    }
+    // Fallback: unlock and open Camera.app
+    [self handleUnlockStarting];
+    [self performNativeUnlock];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        Class appCtrlCls = NSClassFromString(@"SBApplicationController");
+        Class uiCtrlCls = NSClassFromString(@"SBUIController");
+        if (appCtrlCls && uiCtrlCls && [appCtrlCls respondsToSelector:@selector(sharedInstance)] && [uiCtrlCls respondsToSelector:@selector(sharedInstance)]) {
+            SBApplication *cam = [[appCtrlCls sharedInstance] applicationWithDisplayIdentifier:@"com.apple.camera"];
+            SBUIController *uic = [uiCtrlCls sharedInstance];
+            if (cam && [uic respondsToSelector:@selector(activateApplicationAnimated:)]) {
+                [uic activateApplicationAnimated:cam];
+            }
+        }
+    });
+}
+
+#pragma mark - Now Playing Extraction & Debounced Hide
 
 - (SBMediaController *)mediaController {
     Class mcCls = NSClassFromString(@"SBMediaController");
@@ -1845,12 +2668,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     }
 
     BOOL hasTrack = NO;
-    if (mc && [mc respondsToSelector:@selector(hasTrack)]) {
-        hasTrack = [mc hasTrack];
-    }
-    if (!hasTrack && ipodItem != nil) {
-        hasTrack = YES;
-    }
+    if (mc && [mc respondsToSelector:@selector(hasTrack)]) hasTrack = [mc hasTrack];
+    if (!hasTrack && ipodItem != nil) hasTrack = YES;
 
     NSString *title = nil;
     NSString *artist = nil;
@@ -1872,17 +2691,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         id t = [info objectForKey:@"kMRMediaRemoteNowPlayingInfoTitle"];
         if ([t isKindOfClass:[NSString class]]) title = (NSString *)t;
     }
-    if (title.length == 0 && mc && [mc respondsToSelector:@selector(nowPlayingTitle)]) {
-        title = [mc nowPlayingTitle];
-    }
+    if (title.length == 0 && mc && [mc respondsToSelector:@selector(nowPlayingTitle)]) title = [mc nowPlayingTitle];
 
     if (artist.length == 0 && info) {
         id a = [info objectForKey:@"kMRMediaRemoteNowPlayingInfoArtist"];
         if ([a isKindOfClass:[NSString class]]) artist = (NSString *)a;
     }
-    if (artist.length == 0 && mc && [mc respondsToSelector:@selector(nowPlayingArtist)]) {
-        artist = [mc nowPlayingArtist];
-    }
+    if (artist.length == 0 && mc && [mc respondsToSelector:@selector(nowPlayingArtist)]) artist = [mc nowPlayingArtist];
 
     if (duration <= 0.0 && info) {
         id d = [info objectForKey:@"kMRMediaRemoteNowPlayingInfoDuration"];
@@ -1899,9 +2714,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             if (rate <= 0.0) rate = 1.0;
             if ([ts isKindOfClass:[NSDate class]]) {
                 NSTimeInterval delta = [[NSDate date] timeIntervalSinceDate:(NSDate *)ts];
-                if (delta > 0.0 && delta < 86400.0) {
-                    elapsed += delta * rate;
-                }
+                if (delta > 0.0 && delta < 86400.0) elapsed += delta * rate;
             }
         }
     }
@@ -1915,10 +2728,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (shouldShow) {
         [self.pendingHideTimer invalidate];
         self.pendingHideTimer = nil;
-        [self hideStockNowPlayingArtInAwayView:self.awayView];
+        [self hideStockClutterInAwayView:self.awayView];
         [self captureWallpaperBackdropIfNeeded:NO];
 
-        // Cache artwork by track key so 0.5s progress ticks cost 0ms!
         NSData *mrArtData = nil;
         if (info) {
             id ad = [info objectForKey:@"kMRMediaRemoteNowPlayingInfoArtworkData"];
@@ -1934,9 +2746,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             UIImage *artImg = nil;
             if (ipodItem) {
                 MPMediaItemArtwork *art = [ipodItem valueForProperty:MPMediaItemPropertyArtwork];
-                if (art) {
-                    artImg = [art imageWithSize:CGSizeMake(220.0f, 220.0f)];
-                }
+                if (art) artImg = [art imageWithSize:CGSizeMake(220.0f, 220.0f)];
             }
             if (!artImg && mrArtData && mrArtData.length > 0) {
                 artImg = [UIImage imageWithData:mrArtData];
@@ -1978,8 +2788,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         [self setCardVisible:YES animated:animated];
         [self updateProgressTimerRunning:(isPlaying && self.isScreenAwake)];
     } else {
-        // When skipping tracks (or auto-advancing), iOS 6 briefly clears nowPlayingInfo!
-        // Debounce hiding & collapsing Expanded Mode so track switches stay smoothly expanded.
         NSTimeInterval now = CFAbsoluteTimeGetCurrent();
         if (self.cardVisible || self.isExpanded) {
             NSTimeInterval delay = (now < self.trackChangeGraceUntil) ? 1.25 : 0.85;
@@ -2015,9 +2823,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)performActualHideAnimated:(BOOL)animated {
-    if (self.isExpanded) {
-        [self setExpanded:NO animated:animated];
-    }
+    if (self.isExpanded) [self setExpanded:NO animated:animated];
     [self.cardView updateIsPlaying:NO waveformAllowed:NO];
     [self setCardVisible:NO animated:animated];
     [self updateProgressTimerRunning:NO];
@@ -2026,8 +2832,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)setCardVisible:(BOOL)visible animated:(BOOL)animated {
     if (self.cardVisible == visible && self.cardView.hidden == !visible) return;
     self.cardVisible = visible;
-    if (self.awayView) {
-        [self.awayView setNeedsLayout];
+    if (self.passcodeActive || [self isUnlockSuppressed]) {
+        self.cardView.hidden = YES;
+        return;
     }
     if (visible) {
         [self layoutForAwayView:self.awayView];
@@ -2048,6 +2855,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         if (!animated) {
             self.cardView.alpha = 0.0f;
             self.cardView.hidden = YES;
+            [self layoutForAwayView:self.awayView];
             return;
         }
         LM18FluidAnimate(0.22, ^{
@@ -2057,9 +2865,33 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             if (!self.cardVisible) {
                 self.cardView.hidden = YES;
                 self.cardView.transform = CGAffineTransformIdentity;
+                [self layoutForAwayView:self.awayView];
             }
         });
     }
+}
+
+- (void)startClockTimer {
+    if (!self.clockTimer && self.isScreenAwake) {
+        self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:5.0
+                                                           target:self
+                                                         selector:@selector(onClockTick)
+                                                         userInfo:nil
+                                                          repeats:YES];
+    }
+}
+
+- (void)stopClockTimer {
+    [self.clockTimer invalidate];
+    self.clockTimer = nil;
+}
+
+- (void)onClockTick {
+    if (!self.isScreenAwake) {
+        [self stopClockTimer];
+        return;
+    }
+    [self.clockHeaderView updateClockAndDate];
 }
 
 - (void)updateProgressTimerRunning:(BOOL)running {
@@ -2085,7 +2917,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [self refreshNowPlayingAnimated:NO];
 }
 
-#pragma mark - Expand / Collapse Album Art Mode
+#pragma mark - Expand / Collapse Album Art Mode (Silky 0.48s / 0.44s)
 
 - (void)setExpanded:(BOOL)expanded animated:(BOOL)animated {
     if (!self.expandedOverlay || !self.cardView) return;
@@ -2103,6 +2935,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.expandedOverlay.hidden = NO;
         if (!animated) {
             self.expandedOverlay.alpha = 1.0f;
+            self.widgetsRowView.alpha = 0.0f;
             self.expandedArtShadow.transform = CGAffineTransformIdentity;
             return;
         }
@@ -2112,6 +2945,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             CGAffineTransformMakeTranslation(0.0f, 28.0f));
         LM18SmoothAnimate(0.48, ^{
             self.expandedOverlay.alpha = 1.0f;
+            self.widgetsRowView.alpha = 0.0f;
             self.expandedArtShadow.transform = CGAffineTransformIdentity;
         }, nil);
     } else {
@@ -2122,11 +2956,14 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         if (!animated) {
             self.expandedOverlay.alpha = 0.0f;
             self.expandedOverlay.hidden = YES;
+            self.widgetsRowView.alpha = 1.0f;
             self.expandedArtShadow.transform = CGAffineTransformIdentity;
+            [self layoutForAwayView:self.awayView];
             return;
         }
         LM18SmoothAnimate(0.44, ^{
             self.expandedOverlay.alpha = 0.0f;
+            self.widgetsRowView.alpha = 1.0f;
             self.expandedArtShadow.transform = CGAffineTransformConcat(
                 CGAffineTransformMakeScale(0.78f, 0.78f),
                 CGAffineTransformMakeTranslation(0.0f, 26.0f));
@@ -2134,6 +2971,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             if (!self.isExpanded) {
                 self.expandedOverlay.hidden = YES;
                 self.expandedArtShadow.transform = CGAffineTransformIdentity;
+                [self layoutForAwayView:self.awayView];
             }
         });
     }
@@ -2156,6 +2994,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)handleScreenDim {
     self.isScreenAwake = NO;
+    [self stopClockTimer];
     [self updateProgressTimerRunning:NO];
     [self.cardView.waveformView setAnimating:NO];
     [self.cardView hideVolumeBarAnimated:NO];
@@ -2165,21 +3004,29 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.unlockSuppressUntil = CFAbsoluteTimeGetCurrent() + 0.75;
     self.isScreenAwake = NO;
     self.forceShowCard = NO;
+    [self stopClockTimer];
     [self.pendingHideTimer invalidate];
     self.pendingHideTimer = nil;
     [self updateProgressTimerRunning:NO];
     [self.cardView.waveformView setAnimating:NO];
     [self.cardView hideVolumeBarAnimated:NO];
 
-    // Disappear IMMEDIATELY on unlock so the card never lingers over the unlocking animation
+    [self.clockHeaderView.layer removeAllAnimations];
+    [self.widgetsRowView.layer removeAllAnimations];
     [self.cardView.layer removeAllAnimations];
+    [self.expandedOverlay.layer removeAllAnimations];
+
+    self.clockHeaderView.hidden = YES;
+    self.widgetsRowView.hidden = YES;
+    self.flashlightButton.hidden = YES;
+    self.cameraButton.hidden = YES;
+    self.homeBarPill.hidden = YES;
     self.cardView.alpha = 0.0f;
     self.cardView.hidden = YES;
     self.cardVisible = NO;
     self.cardView.transform = CGAffineTransformIdentity;
     [self.cardView setExpandedMode:NO animated:NO];
     if (self.expandedOverlay) {
-        [self.expandedOverlay.layer removeAllAnimations];
         self.expandedOverlay.alpha = 0.0f;
         self.expandedOverlay.hidden = YES;
         self.isExpanded = NO;
@@ -2189,34 +3036,20 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)handleUnlockCancelled {
     self.unlockSuppressUntil = 0.0;
     self.isScreenAwake = YES;
-    self.cardView.transform = CGAffineTransformIdentity;
+    self.passcodeActive = NO;
+    [self resetOwnTransforms];
+    [self updateOwnViewsVisibilityForPasscode];
+    [self startClockTimer];
     [self refreshNowPlayingAnimated:YES];
 }
 
 - (void)handleUnlocked {
-    self.unlockSuppressUntil = CFAbsoluteTimeGetCurrent() + 0.75;
-    self.isScreenAwake = NO;
-    self.forceShowCard = NO;
-    [self.pendingHideTimer invalidate];
-    self.pendingHideTimer = nil;
-    [self updateProgressTimerRunning:NO];
-    [self.cardView.waveformView setAnimating:NO];
-    self.cardView.alpha = 0.0f;
-    self.cardView.hidden = YES;
-    self.cardVisible = NO;
-    self.cardView.transform = CGAffineTransformIdentity;
-    [self.cardView setExpandedMode:NO animated:NO];
-    if (self.expandedOverlay) {
-        self.expandedOverlay.alpha = 0.0f;
-        self.expandedOverlay.hidden = YES;
-        self.isExpanded = NO;
-    }
+    [self handleUnlockStarting];
 }
 
 - (void)handleDoubleTapHomeOnLockScreen {
-    if (!self.awayView || !self.cardView) return;
+    if (!self.awayView || !self.cardView || self.passcodeActive) return;
     if (self.cardVisible) {
-        // Gentle tactile pulse confirming card is already active
         [UIView animateWithDuration:0.10 animations:^{
             self.cardView.transform = CGAffineTransformMakeScale(1.025f, 1.025f);
         } completion:^(BOOL finished) {
@@ -2288,9 +3121,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     SBMediaController *mc = [self mediaController];
     if ([self isUsingIPodMusicPlayer:mc]) {
         MPMusicPlayerController *ipod = [MPMusicPlayerController iPodMusicPlayer];
-        if (ipod) {
-            ipod.currentPlaybackTime = target;
-        }
+        if (ipod) ipod.currentPlaybackTime = target;
     } else {
         LM18TryMediaRemoteSetElapsedTime(target);
     }
@@ -2302,9 +3133,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (float)cardCurrentSystemVolume:(LM18NowPlayingCardView *)card {
     SBMediaController *mc = [self mediaController];
-    if (mc && [mc respondsToSelector:@selector(volume)]) {
-        return [mc volume];
-    }
+    if (mc && [mc respondsToSelector:@selector(volume)]) return [mc volume];
     return [MPMusicPlayerController iPodMusicPlayer].volume;
 }
 
@@ -2323,6 +3152,18 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 // ============================================================================
 // SpringBoard Hooks
 // ============================================================================
+%hook UIScrollView
+
+- (void)_notifyDidScroll {
+    %orig;
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if (self == ctrl.trackedBulletinTableView) {
+        [ctrl handleBulletinScrollViewDidScroll:self];
+    }
+}
+
+%end
+
 %hook SBNowPlayingArtView
 
 - (void)setAlbumArtImage:(UIImage *)image maxSize:(CGSize)maxSize {
@@ -2340,36 +3181,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     %orig;
     self.hidden = YES;
     self.alpha = 0.0f;
-}
-
-%end
-
-%hook SBAwayDateView
-
-- (void)setTitle:(NSString *)title {
-    if ([[LM18LockController sharedController] shouldSuppressAwayDateTitle:title]) {
-        %orig(nil);
-        return;
-    }
-    %orig;
-}
-
-%end
-
-%hook TPBottomLockBar
-
-- (void)unlock {
-    [[LM18LockController sharedController] handleUnlockStarting];
-    %orig;
-}
-
-%end
-
-%hook SBAwayLockBar
-
-- (void)unlock {
-    [[LM18LockController sharedController] handleUnlockStarting];
-    %orig;
 }
 
 %end
@@ -2414,22 +3225,25 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 %hook SBAwayBulletinListView
 
 - (void)setFrame:(CGRect)frame {
-    CGRect adj = [[LM18LockController sharedController] adjustedFrameForBulletinListView:self proposedFrame:frame];
-    %orig(adj);
-    if (adj.origin.y > frame.origin.y + 0.5f || adj.size.height < frame.size.height - 0.5f) {
-        self.clipsToBounds = YES;
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if (ctrl.isAdjustingLayout) {
+        %orig(frame);
+        return;
     }
+    CGRect adj = [ctrl adjustedFrameForBulletinListView:self proposedFrame:frame];
+    %orig(adj);
+    self.clipsToBounds = YES;
 }
 
 - (void)layoutSubviews {
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
-    if (ctrl.cardVisible && ![ctrl isUnlockSuppressed]) {
+    if (!ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
         self.clipsToBounds = YES;
         CGFloat maxH = self.bounds.size.height;
         for (UIView *sub in self.subviews) {
             CGRect sf = sub.frame;
-            if (sf.origin.y + sf.size.height > maxH && maxH > sf.origin.y + 32.0f) {
+            if (sf.origin.y + sf.size.height > maxH + 1.0f && maxH > sf.origin.y + 32.0f) {
                 sf.size.height = maxH - sf.origin.y;
                 sub.frame = sf;
             }
@@ -2437,7 +3251,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
                 if ([sub2 isKindOfClass:[UITableView class]] || [sub2 isKindOfClass:[UIScrollView class]]) {
                     CGRect sf2 = sub2.frame;
                     CGFloat maxH2 = sub.bounds.size.height;
-                    if (sf2.origin.y + sf2.size.height > maxH2 && maxH2 > sf2.origin.y + 32.0f) {
+                    if (sf2.origin.y + sf2.size.height > maxH2 + 1.0f && maxH2 > sf2.origin.y + 32.0f) {
                         sf2.size.height = maxH2 - sf2.origin.y;
                         sub2.frame = sf2;
                     }
@@ -2487,6 +3301,24 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 %end
 
+%hook TPBottomLockBar
+
+- (void)unlock {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
+%end
+
+%hook SBAwayLockBar
+
+- (void)unlock {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
+%end
+
 %hook SBAwayView
 
 - (void)lockBarUnlocked:(id)lockBar {
@@ -2499,24 +3331,26 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)showChargingView {
-    [[LM18LockController sharedController] hideStockNowPlayingArtInAwayView:self];
+    [[LM18LockController sharedController] hideStockClutterInAwayView:self];
 }
 
 - (void)setShowingChargingView:(BOOL)showing {
     %orig(NO);
-    [[LM18LockController sharedController] hideStockNowPlayingArtInAwayView:self];
+    [[LM18LockController sharedController] hideStockClutterInAwayView:self];
 }
 
 - (void)updateChargingView {
-    [[LM18LockController sharedController] hideStockNowPlayingArtInAwayView:self];
+    [[LM18LockController sharedController] hideStockClutterInAwayView:self];
 }
 
 - (void)addSubview:(UIView *)view {
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
-    if ([ctrl isStockNowPlayingArtView:view] || [ctrl isStockChargingView:view]) {
+    if ([ctrl isStockClutterView:view]) {
         view.hidden = YES;
         view.alpha = 0.0f;
+    } else if ([ctrl isPasscodeView:view]) {
+        [ctrl hideStockClutterInAwayView:self];
     } else if (view) {
         NSString *clsName = NSStringFromClass([view class]);
         if (clsName && [clsName rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
@@ -2535,11 +3369,12 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)layoutSubviews {
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
+    if (ctrl.isAdjustingLayout) return;
     if (ctrl.awayView == nil && self.window && ![ctrl isUnlockSuppressed]) {
         [ctrl attachToAwayView:self];
     }
     if (ctrl.awayView == self) {
-        [ctrl hideStockNowPlayingArtInAwayView:self];
+        [ctrl hideStockClutterInAwayView:self];
         if (![ctrl isUnlockSuppressed]) {
             [ctrl layoutForAwayView:self];
         }
@@ -2548,13 +3383,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)showNowPlayingArt:(BOOL)show {
     %orig(NO);
-    [[LM18LockController sharedController] hideStockNowPlayingArtInAwayView:self];
+    [[LM18LockController sharedController] hideStockClutterInAwayView:self];
 }
 
 - (void)updateNowPlayingArt {
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
-    [ctrl hideStockNowPlayingArtInAwayView:self];
+    [ctrl hideStockClutterInAwayView:self];
     [ctrl refreshNowPlayingAnimated:NO];
 }
 

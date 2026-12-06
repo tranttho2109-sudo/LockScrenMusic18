@@ -1,8 +1,8 @@
 Package: com.solidglass.lockmusic18
 Name: LockMusic18
-Version: 1.0.6
+Version: 2.0.0
 Architecture: iphoneos-arm
-Description: Modern iOS 17/18 frosted glass Lock Screen Now Playing music card (live blurred wallpaper backdrop, artwork, animated waveform, interactive pill scrubber, Play/Pause/Prev/Next, AirPlay/inline volume, tap-to-expand cover art) for iOS 6.
+Description: Complete iOS 18 Lock Screen experience for iOS 6: full-screen wallpaper, bold iOS 18 clock & date, live battery & Weather.framework widgets, frosted glass Now Playing card with smooth Expanded Album Art, swipe-up notification scroll, real LED Flashlight & Camera buttons, and Home Bar swipe-to-unlock.
 Maintainer: SolidGlass26
 Author: SolidGlass26
 Section: Tweaks
