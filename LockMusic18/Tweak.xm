@@ -2263,7 +2263,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 #pragma mark - View Creation, Layout & Z-Order (60fps Single Container)
 
-- (UIButton *)makeBottomCircleButtonWithImage:(UIImage *)img action:(SEL)action {
+- (UIButton *)makeBottomCircleButtonWithImage:(UIImage *)img holdAction:(SEL)holdAction {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
     btn.backgroundColor = [UIColor colorWithRed:0.08f green:0.08f blue:0.11f alpha:0.44f];
     btn.layer.cornerRadius = 21.0f;
@@ -2271,8 +2271,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     btn.adjustsImageWhenHighlighted = NO;
     [btn setImage:img forState:UIControlStateNormal];
     [btn addTarget:self action:@selector(onCircleBtnDown:) forControlEvents:UIControlEventTouchDown];
-    [btn addTarget:self action:@selector(onCircleBtnUp:) forControlEvents:(UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
-    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [btn addTarget:self action:@selector(onCircleBtnUp:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:holdAction];
+    lp.minimumPressDuration = 0.30;
+    lp.allowableMovement = 20.0f;
+    lp.cancelsTouchesInView = NO;
+    [btn addGestureRecognizer:lp];
     return btn;
 }
 
@@ -2343,10 +2348,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.cardView.hidden = YES;
         [self.lockContainer addSubview:self.cardView];
 
-        self.flashlightButton = [self makeBottomCircleButtonWithImage:LM18FlashlightIconImage([UIColor whiteColor]) action:@selector(onFlashlightTapped:)];
+        self.flashlightButton = [self makeBottomCircleButtonWithImage:LM18FlashlightIconImage([UIColor whiteColor]) holdAction:@selector(onFlashlightHeld:)];
         [self.lockContainer addSubview:self.flashlightButton];
 
-        self.cameraButton = [self makeBottomCircleButtonWithImage:LM18CameraIconImage() action:@selector(onCameraTapped:)];
+        self.cameraButton = [self makeBottomCircleButtonWithImage:LM18CameraIconImage() holdAction:@selector(onCameraHeld:)];
         [self.lockContainer addSubview:self.cameraButton];
 
         self.homeBarPill = [[UIView alloc] initWithFrame:CGRectZero];
@@ -2417,10 +2422,14 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     CGFloat btnD = 42.0f;
     CGFloat btnInsetX = 42.0f;
     CGFloat btnY = h - btnD - 32.0f;
-    self.flashlightButton.frame = CGRectMake(btnInsetX, btnY, btnD, btnD);
-    self.flashlightButton.layer.cornerRadius = btnD * 0.5f;
-    self.cameraButton.frame = CGRectMake(w - btnInsetX - btnD, btnY, btnD, btnD);
-    self.cameraButton.layer.cornerRadius = btnD * 0.5f;
+    if (CGAffineTransformIsIdentity(self.flashlightButton.transform)) {
+        self.flashlightButton.frame = CGRectMake(btnInsetX, btnY, btnD, btnD);
+        self.flashlightButton.layer.cornerRadius = btnD * 0.5f;
+    }
+    if (CGAffineTransformIsIdentity(self.cameraButton.transform)) {
+        self.cameraButton.frame = CGRectMake(w - btnInsetX - btnD, btnY, btnD, btnD);
+        self.cameraButton.layer.cornerRadius = btnD * 0.5f;
+    }
 
     CGFloat barW = 114.0f;
     CGFloat barH = 4.0f;
@@ -2665,15 +2674,32 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)onCircleBtnDown:(UIButton *)btn {
     LM18RestartLockScreenDimTimer();
-    [UIView animateWithDuration:0.08 animations:^{
-        btn.transform = CGAffineTransformMakeScale(0.88f, 0.88f);
-    }];
+    // Signature iPhone Haptic-Touch swell while pressing & holding!
+    [UIView animateWithDuration:0.26
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        btn.transform = CGAffineTransformMakeScale(1.22f, 1.22f);
+    } completion:nil];
 }
 
 - (void)onCircleBtnUp:(UIButton *)btn {
-    LM18FluidAnimate(0.22, ^{
+    LM18FluidAnimate(0.24, ^{
         btn.transform = CGAffineTransformIdentity;
     }, nil);
+}
+
+- (void)popCircleButtonFeedback:(UIButton *)btn {
+    [UIView animateWithDuration:0.08
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        btn.transform = CGAffineTransformMakeScale(1.30f, 1.30f);
+    } completion:^(BOOL finished) {
+        LM18FluidAnimate(0.24, ^{
+            btn.transform = CGAffineTransformIdentity;
+        }, nil);
+    }];
 }
 
 - (void)setTorchEnabled:(BOOL)enabled {
@@ -2702,13 +2728,25 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     }];
 }
 
-- (void)onFlashlightTapped:(UIButton *)btn {
-    [self onCircleBtnUp:btn];
-    [self setTorchEnabled:!self.torchIsOn];
+- (void)onFlashlightHeld:(UILongPressGestureRecognizer *)lp {
+    UIButton *btn = (UIButton *)lp.view;
+    if (lp.state == UIGestureRecognizerStateBegan) {
+        [self popCircleButtonFeedback:btn];
+        [self setTorchEnabled:!self.torchIsOn];
+    } else if (lp.state == UIGestureRecognizerStateEnded || lp.state == UIGestureRecognizerStateCancelled) {
+        [self onCircleBtnUp:btn];
+    }
 }
 
-- (void)onCameraTapped:(UIButton *)btn {
-    [self onCircleBtnUp:btn];
+- (void)onCameraHeld:(UILongPressGestureRecognizer *)lp {
+    UIButton *btn = (UIButton *)lp.view;
+    if (lp.state == UIGestureRecognizerStateEnded || lp.state == UIGestureRecognizerStateCancelled) {
+        [self onCircleBtnUp:btn];
+        return;
+    }
+    if (lp.state != UIGestureRecognizerStateBegan) return;
+
+    [self popCircleButtonFeedback:btn];
     if (self.torchIsOn) [self setTorchEnabled:NO];
 
     BOOL hasPasscode = [self isPasscodeEnabledOnDevice];
