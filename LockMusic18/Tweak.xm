@@ -33,6 +33,9 @@
 - (UIView *)wallpaperView;
 - (UIView *)contentView;
 - (void)activateApplicationAnimated:(id)app;
+- (int)batteryCapacityAsPercentage;
+- (BOOL)isBatteryCharging;
+- (BOOL)isOnAC;
 @end
 
 @interface SpringBoard : UIApplication
@@ -1285,29 +1288,56 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [self updateBatteryBarFill];
 }
 
-- (void)updateBatteryBarFill {
+- (int)exactBatteryPercentageCharging:(BOOL *)outCharging {
+    int pct = -1;
+    BOOL charging = NO;
+    Class uiCls = NSClassFromString(@"SBUIController");
+    if (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) {
+        SBUIController *uic = [uiCls sharedInstance];
+        if (uic) {
+            if ([uic respondsToSelector:@selector(batteryCapacityAsPercentage)]) {
+                int p = [uic batteryCapacityAsPercentage];
+                if (p >= 0 && p <= 100) pct = p;
+            }
+            if ([uic respondsToSelector:@selector(isBatteryCharging)]) {
+                charging = [uic isBatteryCharging];
+            } else if ([uic respondsToSelector:@selector(isOnAC)]) {
+                charging = [uic isOnAC];
+            }
+        }
+    }
     UIDevice *dev = [UIDevice currentDevice];
-    float lvl = dev.batteryLevel;
-    if (lvl < 0.0f) lvl = 1.0f;
-    lvl = MAX(0.05f, MIN(1.0f, lvl));
-    BOOL charging = (dev.batteryState == UIDeviceBatteryStateCharging || dev.batteryState == UIDeviceBatteryStateFull);
+    dev.batteryMonitoringEnabled = YES;
+    if (pct < 0) {
+        float lvl = dev.batteryLevel;
+        pct = (lvl >= 0.0f) ? (int)lroundf(lvl * 100.0f) : 100;
+    }
+    if (!charging) {
+        charging = (dev.batteryState == UIDeviceBatteryStateCharging || dev.batteryState == UIDeviceBatteryStateFull);
+    }
+    if (outCharging) *outCharging = charging;
+    return MAX(0, MIN(100, pct));
+}
+
+- (void)updateBatteryBarFill {
+    BOOL charging = NO;
+    int pct = [self exactBatteryPercentageCharging:&charging];
+    float lvl = MAX(0.05f, MIN(1.0f, (float)pct / 100.0f));
     self.batteryFill.frame = CGRectMake(0.0f, 0.0f, self.batteryTrack.bounds.size.width * lvl, self.batteryTrack.bounds.size.height);
     self.batteryFill.backgroundColor = charging ? [UIColor colorWithRed:0.25f green:0.86f blue:0.44f alpha:1.0f] : [UIColor whiteColor];
 }
 
 - (void)refreshWidgets {
-    UIDevice *dev = [UIDevice currentDevice];
-    dev.batteryMonitoringEnabled = YES;
-    float lvl = dev.batteryLevel;
-    int pct = (lvl >= 0.0f) ? (int)lroundf(lvl * 100.0f) : 100;
-    BOOL charging = (dev.batteryState == UIDeviceBatteryStateCharging || dev.batteryState == UIDeviceBatteryStateFull);
+    BOOL charging = NO;
+    int pct = [self exactBatteryPercentageCharging:&charging];
 
     self.batteryIcon.image = LM18BatteryBoltIconImage(charging);
     self.batteryPctLabel.text = [NSString stringWithFormat:@"%d%%", pct];
     if (charging) {
         self.batterySubLabel.text = LM18IsVietnamese() ? @"\u0110ang s\u1ea1c" : @"Charging";
     } else {
-        self.batterySubLabel.text = @"iPhone";
+        NSString *devName = [UIDevice currentDevice].name;
+        self.batterySubLabel.text = (devName.length > 0) ? devName : @"iPhone";
     }
     [self updateBatteryBarFill];
 
@@ -2038,7 +2068,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     CGFloat h = bounds.size.height;
     BOOL tall = (h >= 520.0f);
     CGFloat widgetsBottom = tall ? 202.0f : 182.0f;
-    CGFloat bottomButtonsTop = h - 70.0f;
+    CGFloat bottomButtonsTop = h - 78.0f;
 
     if (self.cardVisible && !self.isExpanded && ![self isUnlockSuppressed]) {
         CGFloat cardH = 142.0f;
@@ -2081,7 +2111,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (UIButton *)makeBottomCircleButtonWithImage:(UIImage *)img action:(SEL)action {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
     btn.backgroundColor = [UIColor colorWithRed:0.08f green:0.08f blue:0.11f alpha:0.44f];
-    btn.layer.cornerRadius = 22.0f;
+    btn.layer.cornerRadius = 21.0f;
     btn.showsTouchWhenHighlighted = NO;
     btn.adjustsImageWhenHighlighted = NO;
     [btn setImage:img forState:UIControlStateNormal];
@@ -2166,7 +2196,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
         self.homeBarPill = [[UIView alloc] initWithFrame:CGRectZero];
         self.homeBarPill.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.88f];
-        self.homeBarPill.layer.cornerRadius = 2.25f;
+        self.homeBarPill.layer.cornerRadius = 2.0f;
         self.homeBarPill.userInteractionEnabled = NO;
         [self.lockContainer addSubview:self.homeBarPill];
     }
@@ -2228,15 +2258,19 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     CGFloat widgetsH = 44.0f;
     self.widgetsRowView.frame = CGRectMake(0.0f, widgetsY, w, widgetsH);
 
-    // 3. Bottom Controls (Flashlight + Camera + Home Bar)
-    CGFloat btnD = 44.0f;
-    CGFloat btnY = h - btnD - 22.0f;
-    self.flashlightButton.frame = CGRectMake(32.0f, btnY, btnD, btnD);
-    self.cameraButton.frame = CGRectMake(w - 32.0f - btnD, btnY, btnD, btnD);
+    // 3. Bottom Controls (Balanced iOS 18 Flashlight + Camera + Home Bar proportions)
+    CGFloat btnD = 42.0f;
+    CGFloat btnInsetX = 42.0f;
+    CGFloat btnY = h - btnD - 32.0f;
+    self.flashlightButton.frame = CGRectMake(btnInsetX, btnY, btnD, btnD);
+    self.flashlightButton.layer.cornerRadius = btnD * 0.5f;
+    self.cameraButton.frame = CGRectMake(w - btnInsetX - btnD, btnY, btnD, btnD);
+    self.cameraButton.layer.cornerRadius = btnD * 0.5f;
 
-    CGFloat barW = 124.0f;
+    CGFloat barW = 114.0f;
+    CGFloat barH = 4.0f;
     if (CGAffineTransformIsIdentity(self.homeBarPill.transform)) {
-        self.homeBarPill.frame = CGRectMake(floorf((float)((w - barW) * 0.5f)), h - 10.0f, barW, 4.5f);
+        self.homeBarPill.frame = CGRectMake(floorf((float)((w - barW) * 0.5f)), h - 12.0f, barW, barH);
     }
 
     // 4. Music Card
@@ -2346,13 +2380,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     // Don't hijack taps right around Flashlight/Camera buttons
     if (CGRectContainsPoint(CGRectInset(self.flashlightButton.frame, -8.0f, -8.0f), pt)) return NO;
     if (CGRectContainsPoint(CGRectInset(self.cameraButton.frame, -8.0f, -8.0f), pt)) return NO;
-    if (pt.y >= h - 56.0f) return YES;
-
-    UIView *bv = [self bulletinListViewInAwayView:self.awayView];
-    if (bv && !bv.hidden && bv.alpha > 0.05f && CGRectContainsPoint(bv.frame, pt)) {
-        return NO;
-    }
-    return YES;
+    // Authentic iPhone X-18 unlock: ONLY swipe up from the bottom Home Bar zone!
+    return (pt.y >= h - 66.0f);
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
@@ -2841,6 +2870,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         return;
     }
     [self.clockHeaderView updateClockAndDate];
+    [self.widgetsRowView refreshWidgets];
 }
 
 - (void)updateProgressTimerRunning:(BOOL)running {
