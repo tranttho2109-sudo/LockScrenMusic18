@@ -51,6 +51,18 @@
 - (void)hideMediaControls;
 @end
 
+@interface SBAwayLockBar : UIView
+- (void)unlock;
+@end
+
+@interface SBAwayDateView : UIView
+- (void)setTitle:(NSString *)title;
+@end
+
+@interface SBNowPlayingArtView : UIView
+- (void)setAlbumArtImage:(UIImage *)image maxSize:(CGSize)maxSize;
+@end
+
 @interface SBAwayController : NSObject
 + (id)sharedAwayController;
 + (id)sharedAwayControllerIfExists;
@@ -61,7 +73,13 @@
 - (void)undimScreen;
 - (void)dimScreen:(BOOL)dim;
 - (void)restartDimTimer:(float)duration;
+- (void)unlockWithSound:(BOOL)sound;
+- (void)unlockWithSound:(BOOL)sound alertDisplay:(id)alert;
+- (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock;
+- (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockSource:(int)source;
 - (void)_finishedUnlockAttemptWithStatus:(BOOL)status;
+- (void)enableLockScreenBundleWithName:(NSString *)name activationContext:(id)ctx;
+- (void)activatePluginWithName:(NSString *)name;
 @end
 
 // Optional MediaRemote dynamic seek helper (for 3rd-party apps)
@@ -1223,11 +1241,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @property (nonatomic, strong) UIImageView *expandedArtView;
 @property (nonatomic, assign) BOOL isExpanded;
 @property (nonatomic, assign) BOOL isScreenAwake;
+@property (nonatomic, assign) BOOL isUnlocking;
 @property (nonatomic, assign) BOOL cardVisible;
 @property (nonatomic, assign) BOOL forceShowCard;
 @property (nonatomic, strong) NSTimer *progressTimer;
 @property (nonatomic, strong) UIImage *cachedWallpaperBlur;
 @property (nonatomic, copy) NSString *lastTrackKey;
+@property (nonatomic, copy) NSString *currentTrackTitle;
 @property (nonatomic, strong) UIImage *cachedArtwork;
 @property (nonatomic, strong) UIImage *cachedArtBlur;
 @property (nonatomic, assign) BOOL observersRegistered;
@@ -1236,10 +1256,14 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)layoutForAwayView:(SBAwayView *)awayView;
 - (void)handleScreenWake;
 - (void)handleScreenDim;
+- (void)handleUnlockStarting;
+- (void)handleUnlockCancelled;
 - (void)handleUnlocked;
 - (void)handleDoubleTapHomeOnLockScreen;
 - (void)refreshNowPlayingAnimated:(BOOL)animated;
 - (void)hideStockNowPlayingArtInAwayView:(SBAwayView *)awayView;
+- (BOOL)isStockNowPlayingArtView:(UIView *)view;
+- (BOOL)shouldSuppressAwayDateTitle:(NSString *)title;
 @end
 
 @implementation LM18LockController
@@ -1282,17 +1306,31 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [self refreshNowPlayingAnimated:YES];
 }
 
+- (BOOL)isStockNowPlayingArtView:(UIView *)view {
+    if (!view) return NO;
+    NSString *clsName = NSStringFromClass([view class]);
+    if (!clsName || [clsName hasPrefix:@"LM18"]) return NO;
+    if ([clsName rangeOfString:@"NowPlayingArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if ([clsName rangeOfString:@"AlbumArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return NO;
+}
+
 - (UIView *)stockNowPlayingArtViewInAwayView:(SBAwayView *)awayView {
     if (!awayView) return nil;
-    UIView *artView = nil;
-    @try {
-        id v = [awayView valueForKey:@"_nowPlayingArtView"];
-        if ([v isKindOfClass:[UIView class]]) {
-            artView = (UIView *)v;
+    NSArray *keys = [NSArray arrayWithObjects:@"_nowPlayingArtView", @"_albumArtView", @"_artView", nil];
+    for (NSString *k in keys) {
+        @try {
+            id v = [awayView valueForKey:k];
+            if ([v isKindOfClass:[UIView class]]) {
+                return (UIView *)v;
+            }
+        } @catch (NSException *e) {
         }
-    } @catch (NSException *e) {
     }
-    return artView;
+    for (UIView *sub in awayView.subviews) {
+        if ([self isStockNowPlayingArtView:sub]) return sub;
+    }
+    return nil;
 }
 
 - (UIView *)lockBarInAwayView:(SBAwayView *)awayView {
@@ -1311,12 +1349,42 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     return nil;
 }
 
+- (void)hideStockArtRecursivelyInView:(UIView *)root depth:(int)depth {
+    if (!root || depth > 2) return;
+    for (UIView *sub in root.subviews) {
+        if (sub == self.cardView || sub == self.expandedOverlay) continue;
+        if ([self isStockNowPlayingArtView:sub]) {
+            sub.hidden = YES;
+            sub.alpha = 0.0f;
+        } else if (depth < 2) {
+            [self hideStockArtRecursivelyInView:sub depth:(depth + 1)];
+        }
+    }
+}
+
 - (void)hideStockNowPlayingArtInAwayView:(SBAwayView *)awayView {
+    if (!awayView) return;
     UIView *artView = [self stockNowPlayingArtViewInAwayView:awayView];
     if (artView) {
         artView.hidden = YES;
         artView.alpha = 0.0f;
     }
+    [self hideStockArtRecursivelyInView:awayView depth:0];
+}
+
+- (BOOL)shouldSuppressAwayDateTitle:(NSString *)title {
+    if (title.length == 0) return NO;
+    if (self.currentTrackTitle.length > 0 && [title isEqualToString:self.currentTrackTitle]) {
+        return YES;
+    }
+    SBMediaController *mc = [self mediaController];
+    if (mc && [mc respondsToSelector:@selector(nowPlayingTitle)]) {
+        NSString *npTitle = [mc nowPlayingTitle];
+        if (npTitle.length > 0 && [title isEqualToString:npTitle]) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (void)ensureViewsInAwayView:(SBAwayView *)awayView {
@@ -1393,7 +1461,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)attachToAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
+    self.isUnlocking = NO;
     [self ensureViewsInAwayView:awayView];
+    self.cardView.transform = CGAffineTransformIdentity;
+    [self hideStockNowPlayingArtInAwayView:awayView];
     [self layoutForAwayView:awayView];
     [self captureWallpaperBackdropIfNeeded:YES];
     [self refreshNowPlayingAnimated:NO];
@@ -1460,6 +1531,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (!self.awayView) return;
     if (!force && self.cachedWallpaperBlur) return;
 
+    [self hideStockNowPlayingArtInAwayView:self.awayView];
     UIView *stockArt = [self stockNowPlayingArtViewInAwayView:self.awayView];
     UIImage *blur = LM18BlurredLockWallpaper(self.awayView, self.cardView, self.expandedOverlay, stockArt);
     if (blur) {
@@ -1510,7 +1582,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)refreshNowPlayingAnimated:(BOOL)animated {
-    if (!self.awayView || !self.cardView) return;
+    if (!self.awayView || !self.cardView || self.isUnlocking) return;
 
     SBMediaController *mc = [self mediaController];
     NSDictionary *info = [self nowPlayingInfoFromMediaController:mc];
@@ -1588,6 +1660,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     }
 
     if (title.length > 0) hasTrack = YES;
+    self.currentTrackTitle = title;
     if (hasTrack) self.forceShowCard = NO;
 
     BOOL shouldShow = (hasTrack || isPlaying || self.forceShowCard);
@@ -1754,6 +1827,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 #pragma mark - Lock Screen Lifecycle
 
 - (void)handleScreenWake {
+    self.isUnlocking = NO;
     self.isScreenAwake = YES;
     self.cachedWallpaperBlur = nil;
     if (self.awayView) {
@@ -1768,13 +1842,71 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [self.cardView hideVolumeBarAnimated:NO];
 }
 
-- (void)handleUnlocked {
+- (void)handleUnlockStarting {
+    if (self.isUnlocking) return;
+    self.isUnlocking = YES;
     self.isScreenAwake = NO;
     self.forceShowCard = NO;
     [self updateProgressTimerRunning:NO];
     [self.cardView.waveformView setAnimating:NO];
-    if (self.isExpanded) {
-        [self setExpanded:NO animated:NO];
+    [self.cardView hideVolumeBarAnimated:NO];
+
+    if (!self.cardView || self.cardView.hidden) {
+        if (self.expandedOverlay) {
+            self.expandedOverlay.alpha = 0.0f;
+            self.expandedOverlay.hidden = YES;
+            self.isExpanded = NO;
+        }
+        return;
+    }
+
+    // Slide down & fade out right in sync with iOS 6 lockBar unlock animation
+    [UIView animateWithDuration:0.16
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        self.cardView.alpha = 0.0f;
+        self.cardView.transform = CGAffineTransformConcat(
+            CGAffineTransformMakeScale(0.94f, 0.94f),
+            CGAffineTransformMakeTranslation(0.0f, 110.0f));
+        if (self.expandedOverlay) {
+            self.expandedOverlay.alpha = 0.0f;
+        }
+    } completion:^(BOOL finished) {
+        if (self.isUnlocking) {
+            self.cardView.hidden = YES;
+            self.cardVisible = NO;
+            self.cardView.transform = CGAffineTransformIdentity;
+            if (self.expandedOverlay) {
+                self.expandedOverlay.hidden = YES;
+                self.isExpanded = NO;
+            }
+        }
+    }];
+}
+
+- (void)handleUnlockCancelled {
+    if (!self.isUnlocking) return;
+    self.isUnlocking = NO;
+    self.isScreenAwake = YES;
+    self.cardView.transform = CGAffineTransformIdentity;
+    [self refreshNowPlayingAnimated:YES];
+}
+
+- (void)handleUnlocked {
+    self.isUnlocking = YES;
+    self.isScreenAwake = NO;
+    self.forceShowCard = NO;
+    [self updateProgressTimerRunning:NO];
+    [self.cardView.waveformView setAnimating:NO];
+    self.cardView.alpha = 0.0f;
+    self.cardView.hidden = YES;
+    self.cardVisible = NO;
+    self.cardView.transform = CGAffineTransformIdentity;
+    if (self.expandedOverlay) {
+        self.expandedOverlay.alpha = 0.0f;
+        self.expandedOverlay.hidden = YES;
+        self.isExpanded = NO;
     }
 }
 
@@ -1885,7 +2017,57 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 // ============================================================================
 // SpringBoard Hooks
 // ============================================================================
+%hook SBNowPlayingArtView
+
+- (void)setAlbumArtImage:(UIImage *)image maxSize:(CGSize)maxSize {
+    self.hidden = YES;
+    self.alpha = 0.0f;
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+}
+
+- (void)layoutSubviews {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+}
+
+%end
+
+%hook SBAwayDateView
+
+- (void)setTitle:(NSString *)title {
+    if ([[LM18LockController sharedController] shouldSuppressAwayDateTitle:title]) {
+        %orig(nil);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook SBAwayLockBar
+
+- (void)unlock {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
+%end
+
 %hook SBAwayView
+
+- (void)addSubview:(UIView *)view {
+    %orig;
+    if ([[LM18LockController sharedController] isStockNowPlayingArtView:view]) {
+        view.hidden = YES;
+        view.alpha = 0.0f;
+    }
+}
 
 - (void)didMoveToWindow {
     %orig;
@@ -1898,9 +2080,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     if (ctrl.awayView == self) {
-        [ctrl layoutForAwayView:self];
-        if (ctrl.cardVisible) {
-            [ctrl hideStockNowPlayingArtInAwayView:self];
+        [ctrl hideStockNowPlayingArtInAwayView:self];
+        if (!ctrl.isUnlocking) {
+            [ctrl layoutForAwayView:self];
         }
     }
 }
@@ -1929,6 +2111,20 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 %end
 
 %hook SBAwayController
+
+- (void)enableLockScreenBundleWithName:(NSString *)name activationContext:(id)ctx {
+    if (name && [name rangeOfString:@"NowPlayingArt" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return;
+    }
+    %orig;
+}
+
+- (void)activatePluginWithName:(NSString *)name {
+    if (name && [name rangeOfString:@"NowPlayingArt" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        return;
+    }
+    %orig;
+}
 
 - (void)lock {
     %orig;
@@ -1959,10 +2155,32 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     }
 }
 
+- (void)unlockWithSound:(BOOL)sound {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
+- (void)unlockWithSound:(BOOL)sound alertDisplay:(id)alert {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
+- (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
+- (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockSource:(int)source {
+    [[LM18LockController sharedController] handleUnlockStarting];
+    %orig;
+}
+
 - (void)_finishedUnlockAttemptWithStatus:(BOOL)status {
     %orig;
     if (status) {
         [[LM18LockController sharedController] handleUnlocked];
+    } else {
+        [[LM18LockController sharedController] handleUnlockCancelled];
     }
 }
 
