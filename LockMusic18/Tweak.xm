@@ -33,6 +33,7 @@
 - (UIView *)wallpaperView;
 - (UIView *)contentView;
 - (void)activateApplicationAnimated:(id)app;
+- (int)curvedBatteryCapacityAsPercentage;
 - (int)batteryCapacityAsPercentage;
 - (BOOL)isBatteryCharging;
 - (BOOL)isOnAC;
@@ -99,6 +100,12 @@
 @end
 
 @interface SBAwayBulletinListView : UIView
+@end
+
+@interface SBAwayListItemCell : UITableViewCell
+@end
+
+@interface SBAwayBulletinCell : SBAwayListItemCell
 @end
 
 @interface SBAwayBulletinListController : NSObject
@@ -1262,25 +1269,26 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
-    CGFloat batW = 118.0f;
+    CGFloat sidePad = 16.0f;
+    CGFloat batW = 120.0f;
     CGFloat circD = 44.0f;
-    CGFloat gapBig = 24.0f;
-    CGFloat gapCirc = 18.0f;
-    CGFloat totalW = batW + gapBig + circD + gapCirc + circD;
-    CGFloat startX = floorf((float)((w - totalW) * 0.5f));
+    CGFloat circGap = 24.0f;
 
-    self.batteryBlock.frame = CGRectMake(startX, 0.0f, batW, circD);
+    self.batteryBlock.frame = CGRectMake(sidePad, 0.0f, batW, circD);
     self.batteryIcon.frame = CGRectMake(0.0f, 3.0f, 16.0f, 12.0f);
     self.batteryPctLabel.frame = CGRectMake(21.0f, 1.0f, batW - 21.0f, 15.0f);
     self.batterySubLabel.frame = CGRectMake(0.0f, 18.0f, batW, 14.0f);
     self.batteryTrack.frame = CGRectMake(0.0f, 37.0f, batW, 4.0f);
 
-    self.weatherCircle.frame = CGRectMake(startX + batW + gapBig, 0.0f, circD, circD);
+    CGFloat rightCircX = w - sidePad - circD;
+    CGFloat leftCircX = rightCircX - circGap - circD;
+
+    self.weatherCircle.frame = CGRectMake(leftCircX, 0.0f, circD, circD);
     self.weatherCircle.layer.cornerRadius = circD * 0.5f;
     self.weatherIcon.frame = CGRectMake((circD - 18.0f) * 0.5f, 6.0f, 18.0f, 15.0f);
     self.weatherTempLabel.frame = CGRectMake(2.0f, 23.0f, circD - 4.0f, 14.0f);
 
-    self.hiLoCircle.frame = CGRectMake(startX + batW + gapBig + circD + gapCirc, 0.0f, circD, circD);
+    self.hiLoCircle.frame = CGRectMake(rightCircX, 0.0f, circD, circD);
     self.hiLoCircle.layer.cornerRadius = circD * 0.5f;
     self.hiLoTopLabel.frame = CGRectMake(2.0f, 8.0f, circD - 4.0f, 13.0f);
     self.hiLoBotLabel.frame = CGRectMake(2.0f, 22.0f, circD - 4.0f, 13.0f);
@@ -1295,7 +1303,11 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) {
         SBUIController *uic = [uiCls sharedInstance];
         if (uic) {
-            if ([uic respondsToSelector:@selector(batteryCapacityAsPercentage)]) {
+            if ([uic respondsToSelector:@selector(curvedBatteryCapacityAsPercentage)]) {
+                int p = [uic curvedBatteryCapacityAsPercentage];
+                if (p >= 0 && p <= 100) pct = p;
+            }
+            if (pct < 0 && [uic respondsToSelector:@selector(batteryCapacityAsPercentage)]) {
                 int p = [uic batteryCapacityAsPercentage];
                 if (p >= 0 && p <= 100) pct = p;
             }
@@ -2461,8 +2473,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
         CGFloat dy = MAX(0.0f, -tr.y);
+        // Require a clear higher swipe up (125pt, or purposeful fast flick >= 75pt)
         BOOL shouldUnlock = (pan.state == UIGestureRecognizerStateEnded) &&
-                            (dy >= 64.0f || (vel.y <= -380.0f && dy >= 20.0f));
+                            (dy >= 125.0f || (vel.y <= -680.0f && dy >= 75.0f));
         if (shouldUnlock) {
             self.isCurtainUnlocking = YES;
             self.unlockSuppressUntil = CFAbsoluteTimeGetCurrent() + 0.85;
@@ -3210,6 +3223,80 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 %end
 
+static void LM18StyleNotificationCell(UITableViewCell *cell) {
+    if (!cell) return;
+    CGFloat w = cell.bounds.size.width;
+    CGFloat h = cell.bounds.size.height;
+    if (w < 100.0f || h < 20.0f) return;
+
+    cell.backgroundColor = [UIColor clearColor];
+    cell.contentView.backgroundColor = [UIColor clearColor];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    if (cell.backgroundView) {
+        cell.backgroundView.hidden = YES;
+        cell.backgroundView.alpha = 0.0f;
+    }
+
+    // Hide stock iOS 6 glossy shine bars, bevel backgrounds & 1px horizontal dividers
+    for (UIView *sub in cell.subviews) {
+        if (sub.tag == 180901 || sub == cell.contentView) continue;
+        if ([sub isKindOfClass:[UIImageView class]] || sub.bounds.size.height <= 3.0f || sub.bounds.size.width > 120.0f) {
+            sub.hidden = YES;
+            sub.alpha = 0.0f;
+        }
+    }
+    for (UIView *sub in cell.contentView.subviews) {
+        if ([sub isKindOfClass:[UIImageView class]]) {
+            if (sub.bounds.size.width > 80.0f || sub.bounds.size.height <= 3.0f) {
+                sub.hidden = YES;
+                sub.alpha = 0.0f;
+            } else if (sub.bounds.size.width >= 20.0f && sub.bounds.size.height >= 20.0f) {
+                sub.layer.cornerRadius = 7.5f;
+                sub.clipsToBounds = YES;
+            }
+        } else if (sub.bounds.size.height <= 2.5f && sub.bounds.size.width > 80.0f) {
+            sub.hidden = YES;
+            sub.alpha = 0.0f;
+        }
+    }
+
+    UIView *card = [cell viewWithTag:180901];
+    if (!card) {
+        card = [[UIView alloc] initWithFrame:CGRectZero];
+        card.tag = 180901;
+        card.userInteractionEnabled = NO;
+        card.backgroundColor = [UIColor colorWithRed:0.09f green:0.09f blue:0.12f alpha:0.62f];
+        card.layer.cornerRadius = 18.0f;
+        card.layer.borderWidth = 0.5f;
+        card.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.18f].CGColor;
+        [cell insertSubview:card atIndex:0];
+    }
+    card.frame = CGRectMake(8.0f, 3.0f, w - 16.0f, MAX(38.0f, h - 6.0f));
+    if (cell.subviews.count > 0 && [cell.subviews objectAtIndex:0] != card) {
+        [cell sendSubviewToBack:card];
+    }
+
+    // Gently pad content inside the floating rounded pill
+    CGRect cf = cell.contentView.frame;
+    if (cf.origin.x < 4.0f || cf.size.width > w - 8.0f) {
+        cell.contentView.frame = CGRectMake(6.0f, 0.0f, w - 12.0f, h);
+    }
+}
+
+%hook SBAwayListItemCell
+
+- (void)layoutSubviews {
+    %orig;
+    LM18StyleNotificationCell(self);
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    LM18StyleNotificationCell(self);
+}
+
+%end
+
 %hook SBAwayBulletinListView
 
 - (void)setFrame:(CGRect)frame {
@@ -3225,18 +3312,40 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)layoutSubviews {
     %orig;
+    self.backgroundColor = [UIColor clearColor];
     LM18LockController *ctrl = [LM18LockController sharedController];
     if (!ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
         self.clipsToBounds = YES;
         CGFloat maxH = self.bounds.size.height;
         for (UIView *sub in self.subviews) {
+            if ([sub isKindOfClass:[UIImageView class]]) {
+                sub.hidden = YES;
+                sub.alpha = 0.0f;
+                continue;
+            }
+            sub.backgroundColor = [UIColor clearColor];
             CGRect sf = sub.frame;
             if (sf.origin.y + sf.size.height > maxH + 1.0f && maxH > sf.origin.y + 32.0f) {
                 sf.size.height = maxH - sf.origin.y;
                 sub.frame = sf;
             }
+            if ([sub isKindOfClass:[UITableView class]]) {
+                UITableView *tv = (UITableView *)sub;
+                tv.backgroundColor = [UIColor clearColor];
+                tv.separatorStyle = UITableViewCellSeparatorStyleNone;
+                tv.separatorColor = [UIColor clearColor];
+            }
             for (UIView *sub2 in sub.subviews) {
-                if ([sub2 isKindOfClass:[UITableView class]] || [sub2 isKindOfClass:[UIScrollView class]]) {
+                if ([sub2 isKindOfClass:[UIImageView class]] && sub2.bounds.size.width > 120.0f) {
+                    sub2.hidden = YES;
+                    sub2.alpha = 0.0f;
+                } else if ([sub2 isKindOfClass:[UITableView class]] || [sub2 isKindOfClass:[UIScrollView class]]) {
+                    sub2.backgroundColor = [UIColor clearColor];
+                    if ([sub2 isKindOfClass:[UITableView class]]) {
+                        UITableView *tv2 = (UITableView *)sub2;
+                        tv2.separatorStyle = UITableViewCellSeparatorStyleNone;
+                        tv2.separatorColor = [UIColor clearColor];
+                    }
                     CGRect sf2 = sub2.frame;
                     CGFloat maxH2 = sub.bounds.size.height;
                     if (sf2.origin.y + sf2.size.height > maxH2 + 1.0f && maxH2 > sf2.origin.y + 32.0f) {
