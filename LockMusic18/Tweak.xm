@@ -49,6 +49,10 @@
 - (void)updateNowPlayingArt;
 - (void)showMediaControls;
 - (void)hideMediaControls;
+- (BOOL)shouldShowChargingView;
+- (void)showChargingView;
+- (void)updateChargingView;
+- (void)setShowingChargingView:(BOOL)showing;
 @end
 
 @interface SBAwayLockBar : UIView
@@ -61,6 +65,26 @@
 
 @interface SBNowPlayingArtView : UIView
 - (void)setAlbumArtImage:(UIImage *)image maxSize:(CGSize)maxSize;
+@end
+
+@interface SBAwayChargingView : UIView
+- (void)addChargingView;
+@end
+
+@interface SBBatteryChargingView : UIView
+@end
+
+@interface SBAwayBulletinListView : UIView
+@end
+
+@interface SBAwayBulletinListController : NSObject
+- (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
+- (void)observer:(id)observer removeBulletin:(id)bulletin;
+- (void)observer:(id)observer modifyBulletin:(id)bulletin;
+@end
+
+@interface SBAlertItemsController : NSObject
+- (void)activateAlertItem:(id)item;
 @end
 
 @interface SBAwayController : NSObject
@@ -818,12 +842,14 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @property (nonatomic, strong) MPVolumeView *hiddenRouteVolumeView;
 @property (nonatomic, strong) NSTimer *volumeAutoHideTimer;
 @property (nonatomic, assign) BOOL showingVolumeBar;
+@property (nonatomic, assign) BOOL expandedMode;
 @property (nonatomic, assign) double trackDuration;
 @property (nonatomic, assign) BOOL isPlaying;
 - (void)updateBackdropImage:(UIImage *)blurredWallpaper screenBounds:(CGRect)screenBounds;
 - (void)updateTitle:(NSString *)title artist:(NSString *)artist artwork:(UIImage *)artwork;
 - (void)updateIsPlaying:(BOOL)playing waveformAllowed:(BOOL)waveformAllowed;
 - (void)updateElapsed:(double)elapsed duration:(double)duration;
+- (void)setExpandedMode:(BOOL)expanded animated:(BOOL)animated;
 - (void)hideVolumeBarAnimated:(BOOL)animated;
 @end
 
@@ -1008,14 +1034,28 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:22.0f].CGPath;
 
     // Row 1: Artwork + Title/Artist + Waveform
-    self.artworkButton.frame = CGRectMake(14.0f, 14.0f, 46.0f, 46.0f);
     CGFloat waveW = 24.0f;
-    self.waveformView.frame = CGRectMake(w - 14.0f - waveW, 27.0f, waveW, 18.0f);
+    self.waveformView.frame = CGRectMake(w - 14.0f - waveW, self.expandedMode ? 24.0f : 27.0f, waveW, 18.0f);
 
-    CGFloat textX = 70.0f;
-    CGFloat textW = MAX(40.0f, (w - 14.0f - waveW - 8.0f) - textX);
-    self.titleLabel.frame = CGRectMake(textX, 17.0f, textW, 20.0f);
-    self.artistLabel.frame = CGRectMake(textX, 37.0f, textW, 18.0f);
+    if (CGAffineTransformIsIdentity(self.artworkButton.transform)) {
+        self.artworkButton.frame = CGRectMake(14.0f, 14.0f, 46.0f, 46.0f);
+    }
+
+    if (self.expandedMode) {
+        CGFloat sidePad = 44.0f;
+        CGFloat textW = MAX(60.0f, w - sidePad * 2.0f);
+        self.titleLabel.textAlignment = NSTextAlignmentCenter;
+        self.artistLabel.textAlignment = NSTextAlignmentCenter;
+        self.titleLabel.frame = CGRectMake(sidePad, 16.0f, textW, 20.0f);
+        self.artistLabel.frame = CGRectMake(sidePad, 36.0f, textW, 18.0f);
+    } else {
+        CGFloat textX = 70.0f;
+        CGFloat textW = MAX(40.0f, (w - 14.0f - waveW - 8.0f) - textX);
+        self.titleLabel.textAlignment = NSTextAlignmentLeft;
+        self.artistLabel.textAlignment = NSTextAlignmentLeft;
+        self.titleLabel.frame = CGRectMake(textX, 17.0f, textW, 20.0f);
+        self.artistLabel.frame = CGRectMake(textX, 37.0f, textW, 18.0f);
+    }
 
     // Row 2: Scrubber
     CGFloat scrubY = 69.0f;
@@ -1042,6 +1082,22 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     CGFloat volSliderX = 38.0f;
     CGFloat volSliderW = MAX(60.0f, (self.volHighIcon.frame.origin.x - 8.0f) - volSliderX);
     self.volumeSlider.frame = CGRectMake(volSliderX, (ctrlH - 26.0f) * 0.5f, volSliderW, 26.0f);
+}
+
+- (void)setExpandedMode:(BOOL)expanded animated:(BOOL)animated {
+    self.expandedMode = expanded;
+    self.artworkButton.userInteractionEnabled = !expanded;
+    void (^apply)(void) = ^{
+        self.artworkButton.alpha = expanded ? 0.0f : 1.0f;
+        self.artworkButton.transform = expanded ? CGAffineTransformMakeScale(0.55f, 0.55f) : CGAffineTransformIdentity;
+        [self setNeedsLayout];
+        [self layoutIfNeeded];
+    };
+    if (!animated) {
+        apply();
+        return;
+    }
+    LM18FluidAnimate(0.30, apply, nil);
 }
 
 - (void)updateBackdropImage:(UIImage *)blurredWallpaper screenBounds:(CGRect)screenBounds {
@@ -1244,6 +1300,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @property (nonatomic, assign) BOOL isUnlocking;
 @property (nonatomic, assign) BOOL cardVisible;
 @property (nonatomic, assign) BOOL forceShowCard;
+@property (nonatomic, assign) BOOL notificationsActive;
+@property (nonatomic, assign) CGFloat currentCardTopY;
+@property (nonatomic, assign) CGFloat currentLockBarTopY;
+@property (nonatomic, assign) CGFloat detectedTopBarBottom;
 @property (nonatomic, strong) NSTimer *progressTimer;
 @property (nonatomic, strong) UIImage *cachedWallpaperBlur;
 @property (nonatomic, copy) NSString *lastTrackKey;
@@ -1260,10 +1320,14 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)handleUnlockCancelled;
 - (void)handleUnlocked;
 - (void)handleDoubleTapHomeOnLockScreen;
+- (void)handleNotificationOrAlertArrived;
 - (void)refreshNowPlayingAnimated:(BOOL)animated;
 - (void)hideStockNowPlayingArtInAwayView:(SBAwayView *)awayView;
 - (BOOL)isStockNowPlayingArtView:(UIView *)view;
+- (BOOL)isStockChargingView:(UIView *)view;
 - (BOOL)shouldSuppressAwayDateTitle:(NSString *)title;
+- (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame;
+- (void)adjustBulletinListInAwayView:(SBAwayView *)awayView;
 @end
 
 @implementation LM18LockController
@@ -1280,6 +1344,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self = [super init];
     if (self) {
         self.isScreenAwake = YES;
+        self.currentCardTopY = 230.0f;
+        self.currentLockBarTopY = 384.0f;
+        self.detectedTopBarBottom = 116.0f;
         [self registerObserversIfNeeded];
     }
     return self;
@@ -1312,6 +1379,15 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (!clsName || [clsName hasPrefix:@"LM18"]) return NO;
     if ([clsName rangeOfString:@"NowPlayingArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     if ([clsName rangeOfString:@"AlbumArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    return NO;
+}
+
+- (BOOL)isStockChargingView:(UIView *)view {
+    if (!view) return NO;
+    NSString *clsName = NSStringFromClass([view class]);
+    if (!clsName || [clsName hasPrefix:@"LM18"]) return NO;
+    if ([clsName rangeOfString:@"ChargingView" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if ([clsName rangeOfString:@"BatteryCharging" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     return NO;
 }
 
@@ -1353,7 +1429,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (!root || depth > 2) return;
     for (UIView *sub in root.subviews) {
         if (sub == self.cardView || sub == self.expandedOverlay) continue;
-        if ([self isStockNowPlayingArtView:sub]) {
+        if ([self isStockNowPlayingArtView:sub] || [self isStockChargingView:sub]) {
             sub.hidden = YES;
             sub.alpha = 0.0f;
         } else if (depth < 2) {
@@ -1369,7 +1445,121 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         artView.hidden = YES;
         artView.alpha = 0.0f;
     }
+    @try {
+        id ch = [awayView valueForKey:@"_chargingView"];
+        if ([ch isKindOfClass:[UIView class]]) {
+            UIView *cv = (UIView *)ch;
+            cv.hidden = YES;
+            cv.alpha = 0.0f;
+        }
+    } @catch (NSException *e) {
+    }
     [self hideStockArtRecursivelyInView:awayView depth:0];
+}
+
+- (CGFloat)topBarBottomInAwayView:(SBAwayView *)awayView {
+    if (awayView) {
+        UIView *dv = nil;
+        @try {
+            id v = [awayView valueForKey:@"_dateView"];
+            if ([v isKindOfClass:[UIView class]]) dv = (UIView *)v;
+        } @catch (NSException *e) {
+        }
+        if (dv && !dv.hidden && dv.frame.size.height >= 40.0f) {
+            CGFloat b = dv.frame.origin.y + dv.frame.size.height;
+            if (b >= 70.0f && b <= 170.0f) {
+                self.detectedTopBarBottom = b;
+                return b;
+            }
+        }
+    }
+    return (self.detectedTopBarBottom >= 70.0f && self.detectedTopBarBottom <= 170.0f) ? self.detectedTopBarBottom : 116.0f;
+}
+
+- (UITableView *)findTableViewInView:(UIView *)root depth:(int)depth {
+    if (!root || depth > 3) return nil;
+    if ([root isKindOfClass:[UITableView class]]) return (UITableView *)root;
+    for (UIView *sub in root.subviews) {
+        UITableView *tv = [self findTableViewInView:sub depth:(depth + 1)];
+        if (tv) return tv;
+    }
+    return nil;
+}
+
+- (UIView *)bulletinListViewInAwayView:(SBAwayView *)awayView {
+    if (!awayView) return nil;
+    for (UIView *sub in awayView.subviews) {
+        NSString *clsName = NSStringFromClass([sub class]);
+        if (clsName && [clsName rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return sub;
+        }
+    }
+    return nil;
+}
+
+- (BOOL)hasVisibleNotificationsInAwayView:(SBAwayView *)awayView {
+    UIView *bv = [self bulletinListViewInAwayView:awayView];
+    if (!bv || bv.hidden || bv.alpha <= 0.05f || bv.superview == nil) return NO;
+    UITableView *tv = [self findTableViewInView:bv depth:0];
+    if (tv) {
+        NSInteger totalRows = 0;
+        NSInteger sections = [tv numberOfSections];
+        for (NSInteger s = 0; s < sections; s++) {
+            totalRows += [tv numberOfRowsInSection:s];
+        }
+        return (totalRows > 0);
+    }
+    return (bv.bounds.size.height > 10.0f);
+}
+
+- (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame {
+    // Capture SpringBoard's native top origin (just below clock/weather bar) before shifting down
+    if (frame.origin.y >= 70.0f && frame.origin.y <= 170.0f) {
+        self.detectedTopBarBottom = frame.origin.y;
+    }
+    if (!self.cardVisible || self.isUnlocking) return frame;
+
+    CGFloat topY = [self topBarBottomInAwayView:self.awayView];
+    CGFloat cardH = 144.0f;
+    CGFloat cardBottom = floorf((float)(topY + 6.0f + cardH));
+    CGFloat desiredY = cardBottom + 6.0f;
+
+    CGFloat lockBottom = (self.currentLockBarTopY > desiredY + 44.0f) ? self.currentLockBarTopY : (frame.origin.y + frame.size.height);
+    if (lockBottom > desiredY + 44.0f) {
+        frame.origin.y = desiredY;
+        frame.size.height = lockBottom - desiredY;
+    }
+    return frame;
+}
+
+- (void)adjustBulletinListInAwayView:(SBAwayView *)awayView {
+    if (!awayView) return;
+    UIView *bv = [self bulletinListViewInAwayView:awayView];
+    if (!bv) return;
+    if (self.cardVisible && !self.isUnlocking && [self hasVisibleNotificationsInAwayView:awayView]) {
+        CGRect f = bv.frame;
+        CGRect adj = [self adjustedFrameForBulletinListView:bv proposedFrame:f];
+        if (fabsf((float)(adj.origin.y - f.origin.y)) > 0.5f || fabsf((float)(adj.size.height - f.size.height)) > 0.5f) {
+            bv.frame = adj;
+        }
+        bv.clipsToBounds = YES;
+    }
+}
+
+- (void)handleNotificationOrAlertArrived {
+    if (self.isExpanded) {
+        [self setExpanded:NO animated:YES];
+    }
+    if (self.awayView) {
+        [self layoutForAwayView:self.awayView];
+        __weak LM18LockController *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            LM18LockController *ss = weakSelf;
+            if (ss && ss.awayView && !ss.isUnlocking) {
+                [ss layoutForAwayView:ss.awayView];
+            }
+        });
+    }
 }
 
 - (BOOL)shouldSuppressAwayDateTitle:(NSString *)title {
@@ -1484,15 +1674,41 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (lockBar && lockBar.frame.origin.y >= 240.0f && lockBar.frame.origin.y <= h - 40.0f) {
         lockBarTop = lockBar.frame.origin.y;
     }
+    self.currentLockBarTopY = lockBarTop;
+
+    BOOL hasNotifs = [self hasVisibleNotificationsInAwayView:awayView];
+    BOOL notifStateChanged = (hasNotifs != self.notificationsActive);
+    self.notificationsActive = hasNotifs;
 
     CGFloat cardH = 144.0f;
     CGFloat cardW = w - 20.0f;
     CGFloat cardX = 10.0f;
     CGFloat cardY = floorf((float)(lockBarTop - 10.0f - cardH));
+    if (hasNotifs && !self.isExpanded) {
+        CGFloat topY = [self topBarBottomInAwayView:awayView];
+        cardY = floorf((float)(topY + 6.0f));
+    }
+    self.currentCardTopY = cardY;
 
     // Only set frame when not transformed
+    CGRect targetCardFrame = CGRectMake(cardX, cardY, cardW, cardH);
+    UIImage *cardBg = (self.isExpanded && self.cachedArtBlur) ? self.cachedArtBlur : self.cachedWallpaperBlur;
     if (CGAffineTransformIsIdentity(self.cardView.transform)) {
-        self.cardView.frame = CGRectMake(cardX, cardY, cardW, cardH);
+        if (notifStateChanged && self.cardVisible && !self.cardView.hidden) {
+            LM18FluidAnimate(0.30, ^{
+                self.cardView.frame = targetCardFrame;
+                if (cardBg) {
+                    [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
+                }
+            }, nil);
+        } else {
+            self.cardView.frame = targetCardFrame;
+            if (cardBg) {
+                [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
+            }
+        }
+    } else if (cardBg) {
+        [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
     }
 
     if (self.expandedOverlay) {
@@ -1500,7 +1716,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.expandedBackdropView.frame = bounds;
         self.expandedDimView.frame = bounds;
 
-        CGFloat availH = MAX(140.0f, cardY - 28.0f);
+        CGFloat lowCardY = floorf((float)(lockBarTop - 10.0f - cardH));
+        CGFloat availH = MAX(140.0f, lowCardY - 28.0f);
         CGFloat artSide = floorf((float)MIN(w - 64.0f, availH - 16.0f));
         artSide = MAX(130.0f, MIN(220.0f, artSide));
         CGFloat artX = floorf((float)((w - artSide) * 0.5f));
@@ -1512,10 +1729,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         }
     }
 
-    if (self.cachedWallpaperBlur) {
-        [self.cardView updateBackdropImage:self.cachedWallpaperBlur screenBounds:bounds];
-    }
-
     // Ensure card stays directly above expandedOverlay and below lockBar
     if (lockBar && lockBar.superview == awayView) {
         if (self.expandedOverlay.superview == awayView) {
@@ -1525,6 +1738,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             [awayView insertSubview:self.cardView belowSubview:lockBar];
         }
     }
+    [self adjustBulletinListInAwayView:awayView];
 }
 
 - (void)captureWallpaperBackdropIfNeeded:(BOOL)force {
@@ -1702,6 +1916,11 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             if (self.expandedBackdropView) {
                 self.expandedBackdropView.image = self.cachedArtBlur ? self.cachedArtBlur : self.cachedWallpaperBlur;
             }
+            if (self.isExpanded && self.cachedArtBlur && self.awayView) {
+                CGRect sb = self.awayView.bounds;
+                if (sb.size.width < 100.0f) sb = [UIScreen mainScreen].bounds;
+                [self.cardView updateBackdropImage:self.cachedArtBlur screenBounds:sb];
+            }
         }
 
         [self.cardView updateIsPlaying:isPlaying waveformAllowed:self.isScreenAwake];
@@ -1721,6 +1940,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)setCardVisible:(BOOL)visible animated:(BOOL)animated {
     if (self.cardVisible == visible && self.cardView.hidden == !visible) return;
     self.cardVisible = visible;
+    if (self.awayView) {
+        [self.awayView setNeedsLayout];
+    }
     if (visible) {
         [self layoutForAwayView:self.awayView];
         self.cardView.hidden = NO;
@@ -1785,10 +2007,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.isExpanded = expanded;
     LM18RestartLockScreenDimTimer();
 
+    CGRect sb = (self.awayView && self.awayView.bounds.size.width >= 100.0f) ? self.awayView.bounds : [UIScreen mainScreen].bounds;
     if (expanded) {
         [self layoutForAwayView:self.awayView];
         self.expandedArtView.image = self.cachedArtwork ? self.cachedArtwork : LM18PlaceholderArtworkImage();
         self.expandedBackdropView.image = self.cachedArtBlur ? self.cachedArtBlur : self.cachedWallpaperBlur;
+        [self.cardView updateBackdropImage:(self.cachedArtBlur ? self.cachedArtBlur : self.cachedWallpaperBlur) screenBounds:sb];
+        [self.cardView setExpandedMode:YES animated:animated];
         self.expandedOverlay.hidden = NO;
         if (!animated) {
             self.expandedOverlay.alpha = 1.0f;
@@ -1802,6 +2027,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             self.expandedArtShadow.transform = CGAffineTransformIdentity;
         }, nil);
     } else {
+        [self.cardView setExpandedMode:NO animated:animated];
+        if (self.cachedWallpaperBlur) {
+            [self.cardView updateBackdropImage:self.cachedWallpaperBlur screenBounds:sb];
+        }
         if (!animated) {
             self.expandedOverlay.alpha = 0.0f;
             self.expandedOverlay.hidden = YES;
@@ -1877,6 +2106,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
             self.cardView.hidden = YES;
             self.cardVisible = NO;
             self.cardView.transform = CGAffineTransformIdentity;
+            [self.cardView setExpandedMode:NO animated:NO];
             if (self.expandedOverlay) {
                 self.expandedOverlay.hidden = YES;
                 self.isExpanded = NO;
@@ -1903,6 +2133,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.cardView.hidden = YES;
     self.cardVisible = NO;
     self.cardView.transform = CGAffineTransformIdentity;
+    [self.cardView setExpandedMode:NO animated:NO];
     if (self.expandedOverlay) {
         self.expandedOverlay.alpha = 0.0f;
         self.expandedOverlay.hidden = YES;
@@ -2059,13 +2290,149 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 %end
 
+%hook SBAwayChargingView
+
+- (void)addChargingView {
+    self.hidden = YES;
+    self.alpha = 0.0f;
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+}
+
+- (void)layoutSubviews {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+}
+
+%end
+
+%hook SBBatteryChargingView
+
+- (void)didMoveToSuperview {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+}
+
+- (void)layoutSubviews {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+}
+
+%end
+
+%hook SBAwayBulletinListView
+
+- (void)setFrame:(CGRect)frame {
+    CGRect adj = [[LM18LockController sharedController] adjustedFrameForBulletinListView:self proposedFrame:frame];
+    %orig(adj);
+    if (adj.origin.y > frame.origin.y + 0.5f || adj.size.height < frame.size.height - 0.5f) {
+        self.clipsToBounds = YES;
+    }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if (ctrl.cardVisible && !ctrl.isUnlocking) {
+        self.clipsToBounds = YES;
+        CGFloat maxH = self.bounds.size.height;
+        for (UIView *sub in self.subviews) {
+            CGRect sf = sub.frame;
+            if (sf.origin.y + sf.size.height > maxH && maxH > sf.origin.y + 32.0f) {
+                sf.size.height = maxH - sf.origin.y;
+                sub.frame = sf;
+            }
+            for (UIView *sub2 in sub.subviews) {
+                if ([sub2 isKindOfClass:[UITableView class]] || [sub2 isKindOfClass:[UIScrollView class]]) {
+                    CGRect sf2 = sub2.frame;
+                    CGFloat maxH2 = sub.bounds.size.height;
+                    if (sf2.origin.y + sf2.size.height > maxH2 && maxH2 > sf2.origin.y + 32.0f) {
+                        sf2.size.height = maxH2 - sf2.origin.y;
+                        sub2.frame = sf2;
+                    }
+                }
+            }
+        }
+    }
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+}
+
+%end
+
+%hook SBAwayBulletinListController
+
+- (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed {
+    %orig;
+    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+}
+
+- (void)observer:(id)observer removeBulletin:(id)bulletin {
+    %orig;
+    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+}
+
+- (void)observer:(id)observer modifyBulletin:(id)bulletin {
+    %orig;
+    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+}
+
+%end
+
+%hook SBAlertItemsController
+
+- (void)activateAlertItem:(id)item {
+    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+    %orig;
+}
+
+%end
+
 %hook SBAwayView
+
+- (BOOL)shouldShowChargingView {
+    return NO;
+}
+
+- (void)showChargingView {
+    [[LM18LockController sharedController] hideStockNowPlayingArtInAwayView:self];
+}
+
+- (void)setShowingChargingView:(BOOL)showing {
+    %orig(NO);
+    [[LM18LockController sharedController] hideStockNowPlayingArtInAwayView:self];
+}
+
+- (void)updateChargingView {
+    [[LM18LockController sharedController] hideStockNowPlayingArtInAwayView:self];
+}
 
 - (void)addSubview:(UIView *)view {
     %orig;
-    if ([[LM18LockController sharedController] isStockNowPlayingArtView:view]) {
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if ([ctrl isStockNowPlayingArtView:view] || [ctrl isStockChargingView:view]) {
         view.hidden = YES;
         view.alpha = 0.0f;
+    } else if (view) {
+        NSString *clsName = NSStringFromClass([view class]);
+        if (clsName && [clsName rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            [ctrl handleNotificationOrAlertArrived];
+        }
     }
 }
 
