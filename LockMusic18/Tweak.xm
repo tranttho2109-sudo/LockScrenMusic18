@@ -99,6 +99,7 @@
 - (BOOL)isLocked;
 - (BOOL)isDimmed;
 - (void)lock;
+- (void)frontLocked:(BOOL)locked animate:(BOOL)animate automatically:(BOOL)automatically;
 - (void)undimScreen;
 - (void)dimScreen:(BOOL)dim;
 - (void)restartDimTimer:(float)duration;
@@ -108,7 +109,6 @@
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock;
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockType:(int)type;
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockSource:(int)source;
-- (void)attemptUnlock;
 - (void)_finishedUnlockAttemptWithStatus:(BOOL)status;
 - (void)enableLockScreenBundleWithName:(NSString *)name activationContext:(id)ctx;
 - (void)activatePluginWithName:(NSString *)name;
@@ -1319,7 +1319,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @property (nonatomic, strong) UIImageView *expandedArtView;
 @property (nonatomic, assign) BOOL isExpanded;
 @property (nonatomic, assign) BOOL isScreenAwake;
-@property (nonatomic, assign) BOOL isUnlocking;
+@property (nonatomic, assign) CFAbsoluteTime unlockSuppressUntil;
 @property (nonatomic, assign) BOOL cardVisible;
 @property (nonatomic, assign) BOOL forceShowCard;
 @property (nonatomic, assign) BOOL notificationsActive;
@@ -1336,6 +1336,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @property (nonatomic, strong) UIImage *cachedArtBlur;
 @property (nonatomic, assign) BOOL observersRegistered;
 + (LM18LockController *)sharedController;
+- (BOOL)isUnlockSuppressed;
 - (void)attachToAwayView:(SBAwayView *)awayView;
 - (void)layoutForAwayView:(SBAwayView *)awayView;
 - (void)handleScreenWake;
@@ -1344,7 +1345,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)handleUnlockCancelled;
 - (void)handleUnlocked;
 - (void)handleDoubleTapHomeOnLockScreen;
-- (void)handleNotificationOrAlertArrived;
+- (void)handleBulletinLayoutChanged;
+- (void)handleNewNotificationOrAlert;
 - (void)refreshNowPlayingAnimated:(BOOL)animated;
 - (void)hideStockNowPlayingArtInAwayView:(SBAwayView *)awayView;
 - (BOOL)isStockNowPlayingArtView:(UIView *)view;
@@ -1536,12 +1538,16 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     return (bv.bounds.size.height > 10.0f);
 }
 
+- (BOOL)isUnlockSuppressed {
+    return (CFAbsoluteTimeGetCurrent() < self.unlockSuppressUntil);
+}
+
 - (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame {
     // Capture SpringBoard's native top origin (just below clock/weather bar) before shifting down
     if (frame.origin.y >= 70.0f && frame.origin.y <= 170.0f) {
         self.detectedTopBarBottom = frame.origin.y;
     }
-    if (!self.cardVisible || self.isUnlocking) return frame;
+    if (!self.cardVisible || [self isUnlockSuppressed]) return frame;
 
     CGFloat topY = [self topBarBottomInAwayView:self.awayView];
     CGFloat cardH = 144.0f;
@@ -1560,7 +1566,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     if (!awayView) return;
     UIView *bv = [self bulletinListViewInAwayView:awayView];
     if (!bv) return;
-    if (self.cardVisible && !self.isUnlocking && [self hasVisibleNotificationsInAwayView:awayView]) {
+    if (self.cardVisible && ![self isUnlockSuppressed] && [self hasVisibleNotificationsInAwayView:awayView]) {
         CGRect f = bv.frame;
         CGRect adj = [self adjustedFrameForBulletinListView:bv proposedFrame:f];
         if (fabsf((float)(adj.origin.y - f.origin.y)) > 0.5f || fabsf((float)(adj.size.height - f.size.height)) > 0.5f) {
@@ -1570,20 +1576,23 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     }
 }
 
-- (void)handleNotificationOrAlertArrived {
+- (void)handleBulletinLayoutChanged {
+    if (!self.awayView || [self isUnlockSuppressed]) return;
+    [self layoutForAwayView:self.awayView];
+    __weak LM18LockController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LM18LockController *ss = weakSelf;
+        if (ss && ss.awayView && ![ss isUnlockSuppressed]) {
+            [ss layoutForAwayView:ss.awayView];
+        }
+    });
+}
+
+- (void)handleNewNotificationOrAlert {
     if (self.isExpanded) {
         [self setExpanded:NO animated:YES];
     }
-    if (self.awayView) {
-        [self layoutForAwayView:self.awayView];
-        __weak LM18LockController *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            LM18LockController *ss = weakSelf;
-            if (ss && ss.awayView && !ss.isUnlocking) {
-                [ss layoutForAwayView:ss.awayView];
-            }
-        });
-    }
+    [self handleBulletinLayoutChanged];
 }
 
 - (BOOL)shouldSuppressAwayDateTitle:(NSString *)title {
@@ -1675,7 +1684,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)attachToAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
-    self.isUnlocking = NO;
+    self.unlockSuppressUntil = 0.0;
     [self ensureViewsInAwayView:awayView];
     self.cardView.transform = CGAffineTransformIdentity;
     [self hideStockNowPlayingArtInAwayView:awayView];
@@ -1820,7 +1829,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)refreshNowPlayingAnimated:(BOOL)animated {
-    if (!self.awayView || !self.cardView || self.isUnlocking) return;
+    if (!self.awayView || !self.cardView || [self isUnlockSuppressed]) return;
 
     SBMediaController *mc = [self mediaController];
     NSDictionary *info = [self nowPlayingInfoFromMediaController:mc];
@@ -1990,7 +1999,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)onPendingHideTimerFired {
     [self.pendingHideTimer invalidate];
     self.pendingHideTimer = nil;
-    if (self.isUnlocking) return;
+    if ([self isUnlockSuppressed]) return;
 
     SBMediaController *mc = [self mediaController];
     BOOL isPlaying = (mc && [mc respondsToSelector:@selector(isPlaying)]) ? [mc isPlaying] : NO;
@@ -2137,7 +2146,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 #pragma mark - Lock Screen Lifecycle
 
 - (void)handleScreenWake {
-    self.isUnlocking = NO;
+    self.unlockSuppressUntil = 0.0;
     self.isScreenAwake = YES;
     self.cachedWallpaperBlur = nil;
     if (self.awayView) {
@@ -2153,8 +2162,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)handleUnlockStarting {
-    if (self.isUnlocking) return;
-    self.isUnlocking = YES;
+    self.unlockSuppressUntil = CFAbsoluteTimeGetCurrent() + 0.75;
     self.isScreenAwake = NO;
     self.forceShowCard = NO;
     [self.pendingHideTimer invalidate];
@@ -2179,17 +2187,18 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)handleUnlockCancelled {
-    if (!self.isUnlocking) return;
-    self.isUnlocking = NO;
+    self.unlockSuppressUntil = 0.0;
     self.isScreenAwake = YES;
     self.cardView.transform = CGAffineTransformIdentity;
     [self refreshNowPlayingAnimated:YES];
 }
 
 - (void)handleUnlocked {
-    self.isUnlocking = YES;
+    self.unlockSuppressUntil = CFAbsoluteTimeGetCurrent() + 0.75;
     self.isScreenAwake = NO;
     self.forceShowCard = NO;
+    [self.pendingHideTimer invalidate];
+    self.pendingHideTimer = nil;
     [self updateProgressTimerRunning:NO];
     [self.cardView.waveformView setAnimating:NO];
     self.cardView.alpha = 0.0f;
@@ -2415,7 +2424,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)layoutSubviews {
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
-    if (ctrl.cardVisible && !ctrl.isUnlocking) {
+    if (ctrl.cardVisible && ![ctrl isUnlockSuppressed]) {
         self.clipsToBounds = YES;
         CGFloat maxH = self.bounds.size.height;
         for (UIView *sub in self.subviews) {
@@ -2440,12 +2449,12 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)didMoveToSuperview {
     %orig;
-    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+    [[LM18LockController sharedController] handleBulletinLayoutChanged];
 }
 
 - (void)setHidden:(BOOL)hidden {
     %orig;
-    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+    [[LM18LockController sharedController] handleBulletinLayoutChanged];
 }
 
 %end
@@ -2454,17 +2463,17 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed {
     %orig;
-    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+    [[LM18LockController sharedController] handleNewNotificationOrAlert];
 }
 
 - (void)observer:(id)observer removeBulletin:(id)bulletin {
     %orig;
-    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+    [[LM18LockController sharedController] handleBulletinLayoutChanged];
 }
 
 - (void)observer:(id)observer modifyBulletin:(id)bulletin {
     %orig;
-    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+    [[LM18LockController sharedController] handleBulletinLayoutChanged];
 }
 
 %end
@@ -2472,7 +2481,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 %hook SBAlertItemsController
 
 - (void)activateAlertItem:(id)item {
-    [[LM18LockController sharedController] handleNotificationOrAlertArrived];
+    [[LM18LockController sharedController] handleNewNotificationOrAlert];
     %orig;
 }
 
@@ -2511,7 +2520,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     } else if (view) {
         NSString *clsName = NSStringFromClass([view class]);
         if (clsName && [clsName rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            [ctrl handleNotificationOrAlertArrived];
+            [ctrl handleBulletinLayoutChanged];
         }
     }
 }
@@ -2526,9 +2535,12 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)layoutSubviews {
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
+    if (ctrl.awayView == nil && self.window && ![ctrl isUnlockSuppressed]) {
+        [ctrl attachToAwayView:self];
+    }
     if (ctrl.awayView == self) {
         [ctrl hideStockNowPlayingArtInAwayView:self];
-        if (!ctrl.isUnlocking) {
+        if (![ctrl isUnlockSuppressed]) {
             [ctrl layoutForAwayView:self];
         }
     }
@@ -2584,6 +2596,19 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     });
 }
 
+- (void)frontLocked:(BOOL)locked animate:(BOOL)animate automatically:(BOOL)automatically {
+    %orig;
+    if (locked) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            SBAwayView *av = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
+            if (av) {
+                [[LM18LockController sharedController] attachToAwayView:av];
+            }
+            [[LM18LockController sharedController] handleScreenWake];
+        });
+    }
+}
+
 - (void)undimScreen {
     %orig;
     SBAwayView *av = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
@@ -2628,11 +2653,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 }
 
 - (void)_unlockWithSound:(BOOL)sound isAutoUnlock:(BOOL)autoUnlock unlockSource:(int)source {
-    [[LM18LockController sharedController] handleUnlockStarting];
-    %orig;
-}
-
-- (void)attemptUnlock {
     [[LM18LockController sharedController] handleUnlockStarting];
     %orig;
 }
