@@ -1415,8 +1415,8 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.batteryPctLabel.textColor = [UIColor whiteColor];
         self.batteryPctLabel.shadowColor = textShadow;
         self.batteryPctLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
-        self.batteryPctLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:13.0f];
-        if (!self.batteryPctLabel.font) self.batteryPctLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+        self.batteryPctLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:14.0f];
+        if (!self.batteryPctLabel.font) self.batteryPctLabel.font = [UIFont boldSystemFontOfSize:14.0f];
         [self.batteryBlock addSubview:self.batteryPctLabel];
 
         self.batterySubLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -1424,13 +1424,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.batterySubLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.92f];
         self.batterySubLabel.shadowColor = textShadow;
         self.batterySubLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
-        self.batterySubLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:11.5f];
-        if (!self.batterySubLabel.font) self.batterySubLabel.font = [UIFont systemFontOfSize:11.5f];
+        self.batterySubLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:12.0f];
+        if (!self.batterySubLabel.font) self.batterySubLabel.font = [UIFont systemFontOfSize:12.0f];
         [self.batteryBlock addSubview:self.batterySubLabel];
 
         self.batteryTrack = [[UIView alloc] initWithFrame:CGRectZero];
         self.batteryTrack.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.28f];
-        self.batteryTrack.layer.cornerRadius = 2.0f;
+        self.batteryTrack.layer.cornerRadius = 2.25f;
         self.batteryTrack.clipsToBounds = YES;
         [self.batteryBlock addSubview:self.batteryTrack];
 
@@ -1438,44 +1438,44 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.batteryFill.backgroundColor = [UIColor whiteColor];
         [self.batteryTrack addSubview:self.batteryFill];
 
-        // Widget 2: Circular translucent Weather / Day badge (no harsh border)
+        // Widget 2: Larger circular translucent Weather / Day badge (52x52pt)
         self.weatherCircle = [[UIView alloc] initWithFrame:CGRectZero];
         self.weatherCircle.backgroundColor = circFill;
-        self.weatherCircle.layer.cornerRadius = 22.0f;
+        self.weatherCircle.layer.cornerRadius = 26.0f;
         [self addSubview:self.weatherCircle];
 
         self.weatherIcon = [[UIImageView alloc] initWithImage:LM18WeatherIconForCode(26)];
-        self.weatherIcon.contentMode = UIViewContentModeCenter;
+        self.weatherIcon.contentMode = UIViewContentModeScaleAspectFit;
         [self.weatherCircle addSubview:self.weatherIcon];
 
         self.weatherTempLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.weatherTempLabel.backgroundColor = [UIColor clearColor];
         self.weatherTempLabel.textColor = [UIColor whiteColor];
         self.weatherTempLabel.textAlignment = NSTextAlignmentCenter;
-        self.weatherTempLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:11.0f];
-        if (!self.weatherTempLabel.font) self.weatherTempLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+        self.weatherTempLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:12.5f];
+        if (!self.weatherTempLabel.font) self.weatherTempLabel.font = [UIFont boldSystemFontOfSize:12.5f];
         [self.weatherCircle addSubview:self.weatherTempLabel];
 
-        // Widget 3: Circular translucent High/Low or Calendar badge
+        // Widget 3: Larger circular translucent Temperature + High/Low badge (52x52pt)
         self.hiLoCircle = [[UIView alloc] initWithFrame:CGRectZero];
         self.hiLoCircle.backgroundColor = circFill;
-        self.hiLoCircle.layer.cornerRadius = 22.0f;
+        self.hiLoCircle.layer.cornerRadius = 26.0f;
         [self addSubview:self.hiLoCircle];
 
         self.hiLoTopLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.hiLoTopLabel.backgroundColor = [UIColor clearColor];
         self.hiLoTopLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.98f];
         self.hiLoTopLabel.textAlignment = NSTextAlignmentCenter;
-        self.hiLoTopLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:14.0f];
-        if (!self.hiLoTopLabel.font) self.hiLoTopLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+        self.hiLoTopLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:16.5f];
+        if (!self.hiLoTopLabel.font) self.hiLoTopLabel.font = [UIFont boldSystemFontOfSize:16.5f];
         [self.hiLoCircle addSubview:self.hiLoTopLabel];
 
         self.hiLoBotLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.hiLoBotLabel.backgroundColor = [UIColor clearColor];
-        self.hiLoBotLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.78f];
+        self.hiLoBotLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.80f];
         self.hiLoBotLabel.textAlignment = NSTextAlignmentCenter;
-        self.hiLoBotLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:8.5f];
-        if (!self.hiLoBotLabel.font) self.hiLoBotLabel.font = [UIFont systemFontOfSize:8.5f];
+        self.hiLoBotLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:9.5f];
+        if (!self.hiLoBotLabel.font) self.hiLoBotLabel.font = [UIFont systemFontOfSize:9.5f];
         [self.hiLoCircle addSubview:self.hiLoBotLabel];
 
         [self refreshWidgets];
@@ -1487,28 +1487,28 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
     CGFloat sidePad = 16.0f;
-    CGFloat batW = 120.0f;
-    CGFloat circD = 44.0f;
-    CGFloat circGap = 24.0f;
+    CGFloat batW = 124.0f;
+    CGFloat circD = 52.0f;
+    CGFloat circGap = 20.0f;
 
-    self.batteryBlock.frame = CGRectMake(sidePad, 0.0f, batW, circD);
+    self.batteryBlock.frame = CGRectMake(sidePad, 3.0f, batW, 46.0f);
     self.batteryIcon.frame = CGRectMake(0.0f, 3.0f, 16.0f, 12.0f);
-    self.batteryPctLabel.frame = CGRectMake(21.0f, 1.0f, batW - 21.0f, 15.0f);
-    self.batterySubLabel.frame = CGRectMake(0.0f, 18.0f, batW, 14.0f);
-    self.batteryTrack.frame = CGRectMake(0.0f, 37.0f, batW, 4.0f);
+    self.batteryPctLabel.frame = CGRectMake(21.0f, 0.5f, batW - 21.0f, 17.0f);
+    self.batterySubLabel.frame = CGRectMake(0.0f, 19.0f, batW, 15.0f);
+    self.batteryTrack.frame = CGRectMake(0.0f, 39.0f, batW, 4.5f);
 
     CGFloat rightCircX = w - sidePad - circD;
     CGFloat leftCircX = rightCircX - circGap - circD;
 
     self.weatherCircle.frame = CGRectMake(leftCircX, 0.0f, circD, circD);
     self.weatherCircle.layer.cornerRadius = circD * 0.5f;
-    self.weatherIcon.frame = CGRectMake((circD - 18.0f) * 0.5f, 6.0f, 18.0f, 15.0f);
-    self.weatherTempLabel.frame = CGRectMake(2.0f, 23.0f, circD - 4.0f, 14.0f);
+    self.weatherIcon.frame = CGRectMake((circD - 22.0f) * 0.5f, 8.0f, 22.0f, 17.0f);
+    self.weatherTempLabel.frame = CGRectMake(2.0f, 28.0f, circD - 4.0f, 16.0f);
 
     self.hiLoCircle.frame = CGRectMake(rightCircX, 0.0f, circD, circD);
     self.hiLoCircle.layer.cornerRadius = circD * 0.5f;
-    self.hiLoTopLabel.frame = CGRectMake(2.0f, 7.0f, circD - 4.0f, 17.0f);
-    self.hiLoBotLabel.frame = CGRectMake(2.0f, 25.0f, circD - 4.0f, 12.0f);
+    self.hiLoTopLabel.frame = CGRectMake(2.0f, 9.0f, circD - 4.0f, 20.0f);
+    self.hiLoBotLabel.frame = CGRectMake(2.0f, 30.0f, circD - 4.0f, 13.0f);
 
     [self updateBatteryBarFill];
 }
@@ -2316,7 +2316,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     CGFloat w = bounds.size.width;
     CGFloat h = bounds.size.height;
     BOOL tall = (h >= 520.0f);
-    CGFloat widgetsBottom = tall ? 202.0f : 182.0f;
+    CGFloat widgetsBottom = tall ? 210.0f : 190.0f;
     CGFloat bottomButtonsTop = h - 78.0f;
 
     if (self.cardVisible && !self.isExpanded && ![self isUnlockSuppressed]) {
@@ -2541,9 +2541,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     CGFloat headerH = tall ? 132.0f : 118.0f;
     self.clockHeaderView.frame = CGRectMake(0.0f, headerY, w, headerH);
 
-    // 2. Widgets Row (Clean 8pt gap below clock digits!)
-    CGFloat widgetsY = headerY + headerH + 8.0f;
-    CGFloat widgetsH = 44.0f;
+    // 2. Widgets Row (Clean gap below bold clock digits, 52pt circular widgets!)
+    CGFloat widgetsY = headerY + headerH + (tall ? 8.0f : 6.0f);
+    CGFloat widgetsH = 52.0f;
     self.widgetsRowView.frame = CGRectMake(0.0f, widgetsY, w, widgetsH);
 
     // 3. Bottom Controls (Balanced iOS 18 Flashlight + Camera + Home Bar proportions)
