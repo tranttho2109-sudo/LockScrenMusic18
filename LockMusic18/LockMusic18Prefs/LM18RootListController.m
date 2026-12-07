@@ -53,9 +53,11 @@ static void LM18PrefsNotifySpringBoard(void) {
 
 @interface LM18RootListController : PSListController
 @property (nonatomic, strong) UIView *previewHeader;
+@property (nonatomic, strong) UIView *previewCard;
 @property (nonatomic, strong) UILabel *previewDateLabel;
 @property (nonatomic, strong) UILabel *previewTimeLabel;
 @property (nonatomic, strong) UILabel *previewWidgetLabel;
+@property (nonatomic, strong) UILabel *previewMetaLabel;
 - (void)updateLivePreview;
 @end
 
@@ -79,24 +81,43 @@ static void LM18PrefsNotifySpringBoard(void) {
     [self updateLivePreview];
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutPreviewHeaderFrame];
+}
+
+- (void)layoutPreviewHeaderFrame {
+    if (!self.previewHeader || !self.previewCard) return;
+    UITableView *tv = [self respondsToSelector:@selector(table)] ? [self table] : nil;
+    CGFloat w = (tv && tv.bounds.size.width >= 200.0f) ? tv.bounds.size.width : [UIScreen mainScreen].bounds.size.width;
+    self.previewHeader.frame = CGRectMake(0.0f, 0.0f, w, 134.0f);
+    // Exact 9pt side margins matching iOS 6 grouped UITableView cells!
+    self.previewCard.frame = CGRectMake(9.0f, 10.0f, w - 18.0f, 118.0f);
+    CGFloat cw = self.previewCard.bounds.size.width;
+    self.previewDateLabel.frame = CGRectMake(10.0f, 9.0f, cw - 20.0f, 18.0f);
+    self.previewTimeLabel.frame = CGRectMake(10.0f, 25.0f, cw - 20.0f, 46.0f);
+    self.previewWidgetLabel.frame = CGRectMake(10.0f, 74.0f, cw - 20.0f, 17.0f);
+    self.previewMetaLabel.frame = CGRectMake(10.0f, 95.0f, cw - 20.0f, 15.0f);
+}
+
 - (void)setupPreviewHeader {
     UITableView *tv = [self respondsToSelector:@selector(table)] ? [self table] : nil;
     if (!tv) return;
     if (!self.previewHeader) {
-        CGFloat w = MAX(320.0f, self.view.bounds.size.width);
-        UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, w, 126.0f)];
+        CGFloat w = [UIScreen mainScreen].bounds.size.width;
+        UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, w, 134.0f)];
         wrap.backgroundColor = [UIColor clearColor];
 
-        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(12.0f, 10.0f, w - 24.0f, 108.0f)];
-        card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-        card.backgroundColor = [UIColor colorWithRed:0.13f green:0.15f blue:0.20f alpha:1.0f];
-        card.layer.cornerRadius = 16.0f;
+        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(9.0f, 10.0f, w - 18.0f, 118.0f)];
+        card.backgroundColor = [UIColor colorWithRed:0.12f green:0.14f blue:0.19f alpha:1.0f];
+        card.layer.cornerRadius = 14.0f;
         card.layer.borderWidth = 0.5f;
-        card.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.22f].CGColor;
+        card.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.20f].CGColor;
+        card.clipsToBounds = YES;
         [wrap addSubview:card];
+        self.previewCard = card;
 
-        self.previewDateLabel = [[UILabel alloc] initWithFrame:CGRectMake(10.0f, 10.0f, card.bounds.size.width - 20.0f, 18.0f)];
-        self.previewDateLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        self.previewDateLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.previewDateLabel.backgroundColor = [UIColor clearColor];
         self.previewDateLabel.textAlignment = NSTextAlignmentCenter;
         self.previewDateLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:13.0f];
@@ -104,17 +125,15 @@ static void LM18PrefsNotifySpringBoard(void) {
         self.previewDateLabel.text = @"Th\u1ee9 Hai, 7 th\u00e1ng 12";
         [card addSubview:self.previewDateLabel];
 
-        self.previewTimeLabel = [[UILabel alloc] initWithFrame:CGRectMake(10.0f, 26.0f, card.bounds.size.width - 20.0f, 48.0f)];
-        self.previewTimeLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        self.previewTimeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.previewTimeLabel.backgroundColor = [UIColor clearColor];
         self.previewTimeLabel.textAlignment = NSTextAlignmentCenter;
-        self.previewTimeLabel.font = [UIFont fontWithName:@"AvenirNext-DemiBold" size:44.0f];
-        if (!self.previewTimeLabel.font) self.previewTimeLabel.font = [UIFont boldSystemFontOfSize:44.0f];
+        self.previewTimeLabel.font = [UIFont fontWithName:@"AvenirNext-DemiBold" size:42.0f];
+        if (!self.previewTimeLabel.font) self.previewTimeLabel.font = [UIFont boldSystemFontOfSize:42.0f];
         self.previewTimeLabel.text = @"11:41";
         [card addSubview:self.previewTimeLabel];
 
-        self.previewWidgetLabel = [[UILabel alloc] initWithFrame:CGRectMake(10.0f, 78.0f, card.bounds.size.width - 20.0f, 18.0f)];
-        self.previewWidgetLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        self.previewWidgetLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.previewWidgetLabel.backgroundColor = [UIColor clearColor];
         self.previewWidgetLabel.textAlignment = NSTextAlignmentCenter;
         self.previewWidgetLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:12.5f];
@@ -122,8 +141,17 @@ static void LM18PrefsNotifySpringBoard(void) {
         self.previewWidgetLabel.text = @"79%   \u2022   T2   \u2022   28\u00b0";
         [card addSubview:self.previewWidgetLabel];
 
+        self.previewMetaLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.previewMetaLabel.backgroundColor = [UIColor clearColor];
+        self.previewMetaLabel.textAlignment = NSTextAlignmentCenter;
+        self.previewMetaLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.55f];
+        self.previewMetaLabel.font = [UIFont fontWithName:@"HelveticaNeue" size:10.5f];
+        if (!self.previewMetaLabel.font) self.previewMetaLabel.font = [UIFont systemFontOfSize:10.5f];
+        [card addSubview:self.previewMetaLabel];
+
         self.previewHeader = wrap;
     }
+    [self layoutPreviewHeaderFrame];
     if (tv.tableHeaderView != self.previewHeader) {
         tv.tableHeaderView = self.previewHeader;
     }
@@ -151,6 +179,10 @@ static void LM18PrefsNotifySpringBoard(void) {
     CGFloat alpha = [alphaObj isKindOfClass:[NSNumber class]] ? [(NSNumber *)alphaObj floatValue] : 0.97f;
     alpha = MAX(0.50f, MIN(1.0f, alpha));
 
+    id plumpObj = [prefs objectForKey:@"clockPlumpness"];
+    CGFloat plump = [plumpObj isKindOfClass:[NSNumber class]] ? [(NSNumber *)plumpObj floatValue] : 0.0f;
+    plump = MAX(0.0f, MIN(1.0f, plump));
+
     NSString *widPreset = [prefs objectForKey:@"widgetColorPreset"];
     NSString *widHex = [prefs objectForKey:@"widgetCustomHex"];
     UIColor *widColor = nil;
@@ -163,9 +195,30 @@ static void LM18PrefsNotifySpringBoard(void) {
     }
     if (!widColor) widColor = clkColor;
 
+    UIColor *clkFinal = [clkColor colorWithAlphaComponent:alpha];
     self.previewDateLabel.textColor = [clkColor colorWithAlphaComponent:alpha * 0.96f];
-    self.previewTimeLabel.textColor = [clkColor colorWithAlphaComponent:alpha];
     self.previewWidgetLabel.textColor = widColor;
+    self.previewMetaLabel.text = [NSString stringWithFormat:@"\u0110\u1ed9 r\u00f5: %d%%   \u2022   \u0110\u1ed9 ph\u00ecnh: %d%%",
+                                  (int)lroundf((float)(alpha * 100.0f)),
+                                  (int)lroundf((float)(plump * 100.0f))];
+
+    UIFont *pf = [UIFont fontWithName:@"AvenirNext-DemiBold" size:42.0f];
+    if (!pf) pf = [UIFont boldSystemFontOfSize:42.0f];
+    if (plump > 0.01f && [self.previewTimeLabel respondsToSelector:@selector(setAttributedText:)]) {
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                               pf, NSFontAttributeName,
+                               clkFinal, NSForegroundColorAttributeName,
+                               clkFinal, NSStrokeColorAttributeName,
+                               [NSNumber numberWithFloat:(float)(-(plump * 6.0f))], NSStrokeWidthAttributeName,
+                               nil];
+        self.previewTimeLabel.attributedText = [[NSAttributedString alloc] initWithString:@"11:41" attributes:attrs];
+        self.previewTimeLabel.transform = CGAffineTransformMakeScale(1.0f + plump * 0.08f, 1.0f);
+    } else {
+        self.previewTimeLabel.transform = CGAffineTransformIdentity;
+        self.previewTimeLabel.font = pf;
+        self.previewTimeLabel.textColor = clkFinal;
+        self.previewTimeLabel.text = @"11:41";
+    }
 }
 
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
@@ -198,6 +251,7 @@ static void LM18PrefsNotifySpringBoard(void) {
     [prefs setObject:@"#FFFFFF" forKey:@"clockColorPreset"];
     [prefs setObject:@"#FFFFFF" forKey:@"clockCustomHex"];
     [prefs setObject:[NSNumber numberWithFloat:0.97f] forKey:@"clockAlpha"];
+    [prefs setObject:[NSNumber numberWithFloat:0.0f] forKey:@"clockPlumpness"];
     [prefs setObject:@"sync" forKey:@"widgetColorPreset"];
     [prefs setObject:@"#FFFFFF" forKey:@"widgetCustomHex"];
     [prefs writeToFile:kLM18PrefsPath atomically:YES];

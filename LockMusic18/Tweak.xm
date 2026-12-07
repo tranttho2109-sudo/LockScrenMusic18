@@ -642,6 +642,7 @@ static UIColor *LM18AverageColorFromImage(UIImage *image) {
 static UIColor *gLM18ClockColor = nil;
 static UIColor *gLM18WidgetColor = nil;
 static CGFloat gLM18ClockAlpha = 0.97f;
+static CGFloat gLM18ClockPlumpness = 0.0f;
 
 static UIColor *LM18ColorFromHexString(NSString *hex) {
     if (!hex || ![hex isKindOfClass:[NSString class]]) return nil;
@@ -682,6 +683,13 @@ static void LM18ReloadUserPreferences(void) {
         gLM18ClockAlpha = MAX(0.50f, MIN(1.0f, [(NSNumber *)alphaObj floatValue]));
     } else {
         gLM18ClockAlpha = 0.97f;
+    }
+
+    id plumpObj = [prefs objectForKey:@"clockPlumpness"];
+    if ([plumpObj isKindOfClass:[NSNumber class]]) {
+        gLM18ClockPlumpness = MAX(0.0f, MIN(1.0f, [(NSNumber *)plumpObj floatValue]));
+    } else {
+        gLM18ClockPlumpness = 0.0f;
     }
 
     NSString *widPreset = [prefs objectForKey:@"widgetColorPreset"];
@@ -736,7 +744,11 @@ static UIImage *LM18PadlockIconImageWithColor(UIColor *tint) {
 }
 
 static UIImage *LM18PadlockIconImage(void) {
-    return LM18PadlockIconImageWithColor(LM18CurrentClockColor(1.0f));
+    static UIImage *img = nil;
+    if (!img) {
+        img = LM18PadlockIconImageWithColor([UIColor whiteColor]);
+    }
+    return img;
 }
 
 static UIImage *LM18FlashlightIconImage(UIColor *tint) {
@@ -1469,7 +1481,27 @@ static NSString *LM18LoadCustomClockFontName(void) {
     CGFloat trim = hasCustomFont
         ? ([d isEqualToString:@"1"] ? 7.0f : 3.0f)
         : ([d isEqualToString:@"1"] ? 11.0f : 5.5f);
-    return MAX(20.0f, rawW - trim);
+    CGFloat plumpExtra = gLM18ClockPlumpness * 6.5f;
+    return MAX(20.0f, rawW - trim + plumpExtra);
+}
+
+- (void)applyDigitText:(NSString *)digit toLabel:(UILabel *)lbl font:(UIFont *)font color:(UIColor *)color {
+    if (!lbl) return;
+    NSString *s = (digit.length > 0) ? digit : @"0";
+    if (gLM18ClockPlumpness > 0.01f && [lbl respondsToSelector:@selector(setAttributedText:)]) {
+        CGFloat strokePct = -(gLM18ClockPlumpness * 6.0f);
+        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
+                               font, NSFontAttributeName,
+                               color, NSForegroundColorAttributeName,
+                               color, NSStrokeColorAttributeName,
+                               [NSNumber numberWithFloat:(float)strokePct], NSStrokeWidthAttributeName,
+                               nil];
+        lbl.attributedText = [[NSAttributedString alloc] initWithString:s attributes:attrs];
+    } else {
+        lbl.font = font;
+        lbl.textColor = color;
+        lbl.text = s;
+    }
 }
 
 - (void)layoutClockDigits {
@@ -1480,10 +1512,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 
     CGFloat fontSize = tall ? 86.0f : 78.0f;
     UIFont *tf = [self clockDigitFontForSize:fontSize];
-    self.h0Label.font = tf;
-    self.h1Label.font = tf;
-    self.m0Label.font = tf;
-    self.m1Label.font = tf;
+    UIColor *clkColor = LM18CurrentClockColor(1.0f);
 
     CGFloat clockY = tall ? 63.0f : 57.0f;
     CGFloat clockH = tall ? 88.0f : 78.0f;
@@ -1493,33 +1522,52 @@ static NSString *LM18LoadCustomClockFontName(void) {
     NSString *d2 = (self.m0Label.text.length > 0) ? self.m0Label.text : @"0";
     NSString *d3 = (self.m1Label.text.length > 0) ? self.m1Label.text : @"0";
 
+    [self applyDigitText:d0 toLabel:self.h0Label font:tf color:clkColor];
+    [self applyDigitText:d1 toLabel:self.h1Label font:tf color:clkColor];
+    [self applyDigitText:d2 toLabel:self.m0Label font:tf color:clkColor];
+    [self applyDigitText:d3 toLabel:self.m1Label font:tf color:clkColor];
+
     CGFloat w0 = [self opticalWidthForDigit:d0 font:tf];
     CGFloat w1 = [self opticalWidthForDigit:d1 font:tf];
     CGFloat w2 = [self opticalWidthForDigit:d2 font:tf];
     CGFloat w3 = [self opticalWidthForDigit:d3 font:tf];
-    CGFloat raw0 = ceilf((float)[d0 sizeWithFont:tf].width);
-    CGFloat raw1 = ceilf((float)[d1 sizeWithFont:tf].width);
-    CGFloat raw2 = ceilf((float)[d2 sizeWithFont:tf].width);
-    CGFloat raw3 = ceilf((float)[d3 sizeWithFont:tf].width);
+    CGFloat pad = 16.0f;
+    CGFloat raw0 = ceilf((float)[d0 sizeWithFont:tf].width) + pad;
+    CGFloat raw1 = ceilf((float)[d1 sizeWithFont:tf].width) + pad;
+    CGFloat raw2 = ceilf((float)[d2 sizeWithFont:tf].width) + pad;
+    CGFloat raw3 = ceilf((float)[d3 sizeWithFont:tf].width) + pad;
 
-    CGFloat colonGap = tall ? 15.0f : 13.5f;
+    CGFloat colonGap = (tall ? 15.0f : 13.5f) + gLM18ClockPlumpness * 3.5f;
     CGFloat totalW = w0 + w1 + colonGap + w2 + w3;
     CGFloat curX = floorf((float)((w - totalW) * 0.5f));
 
-    // Center each label's full glyph box over its tight optical slot (zero clipping!)
+    // Reset transform before setting frame, then apply subtle horizontal plumpness (never stretches tall!)
+    CGFloat scaleX = 1.0f + gLM18ClockPlumpness * 0.08f;
+    CGAffineTransform plumpTf = (gLM18ClockPlumpness > 0.01f) ? CGAffineTransformMakeScale(scaleX, 1.0f) : CGAffineTransformIdentity;
+
+    self.h0Label.transform = CGAffineTransformIdentity;
     self.h0Label.frame = CGRectMake(curX + (w0 - raw0) * 0.5f, clockY, raw0, clockH);
+    self.h0Label.transform = plumpTf;
     curX += w0;
+
+    self.h1Label.transform = CGAffineTransformIdentity;
     self.h1Label.frame = CGRectMake(curX + (w1 - raw1) * 0.5f, clockY, raw1, clockH);
+    self.h1Label.transform = plumpTf;
     curX += w1;
 
     CGFloat colonCenterX = curX + colonGap * 0.5f;
     curX += colonGap;
 
+    self.m0Label.transform = CGAffineTransformIdentity;
     self.m0Label.frame = CGRectMake(curX + (w2 - raw2) * 0.5f, clockY, raw2, clockH);
+    self.m0Label.transform = plumpTf;
     curX += w2;
-    self.m1Label.frame = CGRectMake(curX + (w3 - raw3) * 0.5f, clockY, raw3, clockH);
 
-    CGFloat dotD = tall ? 8.2f : 7.6f;
+    self.m1Label.transform = CGAffineTransformIdentity;
+    self.m1Label.frame = CGRectMake(curX + (w3 - raw3) * 0.5f, clockY, raw3, clockH);
+    self.m1Label.transform = plumpTf;
+
+    CGFloat dotD = (tall ? 8.2f : 7.6f) + gLM18ClockPlumpness * 2.2f;
     CGFloat midY = clockY + clockH * 0.5f - 2.0f;
     CGFloat dotOffset = tall ? 12.0f : 11.0f;
     self.colonTopDot.frame = CGRectMake(colonCenterX - dotD * 0.5f, midY - dotOffset - dotD * 0.5f, dotD, dotD);
@@ -1541,14 +1589,11 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)applyThemeColors {
     UIColor *clkColor = LM18CurrentClockColor(1.0f);
     UIColor *dateColor = LM18CurrentClockColor(0.96f);
-    self.padlockView.image = LM18PadlockIconImageWithColor(clkColor);
+    // Keep padlock icon crisp default white per user preference
     self.dateLabel.textColor = dateColor;
-    self.h0Label.textColor = clkColor;
-    self.h1Label.textColor = clkColor;
-    self.m0Label.textColor = clkColor;
-    self.m1Label.textColor = clkColor;
     self.colonTopDot.backgroundColor = clkColor;
     self.colonBotDot.backgroundColor = clkColor;
+    [self layoutClockDigits];
 }
 
 - (void)updateClockAndDate {
@@ -2752,12 +2797,47 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     return list;
 }
 
+- (UIView *)statusBarViewForUnlockAnim {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return nil;
+    @try {
+        id sb = [app valueForKey:@"_statusBar"];
+        if ([sb isKindOfClass:[UIView class]]) return (UIView *)sb;
+    } @catch (NSException *e) {
+    }
+    @try {
+        id sbw = [app valueForKey:@"_statusBarWindow"];
+        if ([sbw isKindOfClass:[UIView class]]) return (UIView *)sbw;
+    } @catch (NSException *e) {
+    }
+    return nil;
+}
+
+- (void)resetStatusBarTransformAnimated:(BOOL)animated {
+    UIView *sbv = [self statusBarViewForUnlockAnim];
+    if (!sbv) return;
+    if (!animated) {
+        sbv.transform = CGAffineTransformIdentity;
+        sbv.alpha = 1.0f;
+        return;
+    }
+    sbv.transform = CGAffineTransformIdentity;
+    sbv.alpha = 0.0f;
+    [UIView animateWithDuration:0.26
+                          delay:0.0
+                        options:(UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState)
+                     animations:^{
+        sbv.alpha = 1.0f;
+    } completion:nil];
+}
+
 - (void)resetNotificationViewsTransforms {
     NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
     for (UIView *nv in nViews) {
         nv.transform = CGAffineTransformIdentity;
         nv.alpha = 1.0f;
     }
+    [self resetStatusBarTransformAnimated:NO];
 }
 
 - (void)attachToAwayView:(SBAwayView *)awayView {
@@ -3026,11 +3106,16 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
             self.expandedBackdropView.alpha = bgAlpha;
             self.expandedDimView.alpha = bgAlpha;
         }
-        // Move ALL notification views UP smoothly in lockstep with the Lock Screen!
+        // Move ALL notification views & top Status Bar UP smoothly in lockstep with the Lock Screen!
         NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
         for (UIView *nv in nViews) {
             nv.transform = lift;
             nv.alpha = fadeAlpha;
+        }
+        UIView *sbv = [self statusBarViewForUnlockAnim];
+        if (sbv) {
+            sbv.transform = lift;
+            sbv.alpha = fadeAlpha;
         }
         self.homeBarPill.transform = CGAffineTransformMakeScale(1.08f, 1.0f);
         return;
@@ -3039,6 +3124,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
         CGFloat dy = MAX(0.0f, -tr.y);
         NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
+        UIView *sbv = [self statusBarViewForUnlockAnim];
         // Require a clear higher swipe up (125pt, or purposeful fast flick >= 75pt)
         BOOL shouldUnlock = (pan.state == UIGestureRecognizerStateEnded) &&
                             (dy >= 125.0f || (vel.y <= -680.0f && dy >= 75.0f));
@@ -3067,6 +3153,10 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
                     nv.transform = offTop;
                     nv.alpha = 0.0f;
                 }
+                if (sbv) {
+                    sbv.transform = CGAffineTransformMakeTranslation(0.0f, -64.0f);
+                    sbv.alpha = 0.0f;
+                }
             }, ^(BOOL finished) {
                 if (!self.isCurtainUnlocking) return;
                 self.isCurtainUnlocking = NO;
@@ -3087,6 +3177,8 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
                     nv.transform = CGAffineTransformIdentity;
                     nv.alpha = 1.0f;
                 }
+                // Fade Status Bar smoothly back in at top of Home Screen / Passcode!
+                [self resetStatusBarTransformAnimated:YES];
             });
 
             // Sync native unlock smoothly with the curtain glide
@@ -3108,6 +3200,10 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
                 for (UIView *nv in nViews) {
                     nv.transform = CGAffineTransformIdentity;
                     nv.alpha = 1.0f;
+                }
+                if (sbv) {
+                    sbv.transform = CGAffineTransformIdentity;
+                    sbv.alpha = 1.0f;
                 }
             }, nil);
         }
@@ -3617,6 +3713,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     [self updateProgressTimerRunning:NO];
     [self.cardView.waveformView setAnimating:NO];
     [self.cardView hideVolumeBarAnimated:NO];
+    [self resetStatusBarTransformAnimated:NO];
 }
 
 - (void)handleUnlockStarting {
@@ -3630,6 +3727,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     [self updateProgressTimerRunning:NO];
     [self.cardView.waveformView setAnimating:NO];
     [self.cardView hideVolumeBarAnimated:NO];
+    [self resetStatusBarTransformAnimated:NO];
 
     self.lockContainer.hidden = YES;
     self.cardView.alpha = 0.0f;

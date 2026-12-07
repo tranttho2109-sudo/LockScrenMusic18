@@ -80,6 +80,12 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Độ rõ nét đồng hồ (55% ↔ 100%)</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSSliderCell</string>
 			<key>defaults</key>
 			<string>com.solidglass.lockmusic18</string>
@@ -91,8 +97,30 @@
 			<real>0.55</real>
 			<key>max</key>
 			<real>1.0</real>
-			<key>showValue</key>
-			<true/>
+			<key>PostNotification</key>
+			<string>com.solidglass.lockmusic18/prefsChanged</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>Độ phình đậm chữ đồng hồ (0% ↔ 100%)</string>
+			<key>footerText</key>
+			<string>Kéo sang phải để nét chữ đồng hồ phình to tròn hơn (giữ nguyên chiều cao). Xem thông số trực tiếp ở khung trên cùng.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>defaults</key>
+			<string>com.solidglass.lockmusic18</string>
+			<key>key</key>
+			<string>clockPlumpness</string>
+			<key>default</key>
+			<real>0.0</real>
+			<key>min</key>
+			<real>0.0</real>
+			<key>max</key>
+			<real>1.0</real>
 			<key>PostNotification</key>
 			<string>com.solidglass.lockmusic18/prefsChanged</string>
 		</dict>
