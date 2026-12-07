@@ -2735,12 +2735,14 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
             self.expandedDimView.frame = bounds;
         }
 
-        CGFloat artTopMin = headerY + headerH + 6.0f;
-        CGFloat availH = MAX(108.0f, lowCardY - artTopMin - 14.0f);
+        CGFloat artTopMin = tall ? (headerY + headerH + 4.0f) : (headerY + headerH - 10.0f);
+        CGFloat spaceBetween = MAX(80.0f, lowCardY - artTopMin);
+        CGFloat padV = tall ? 14.0f : 12.0f;
+        CGFloat availH = MAX(86.0f, spaceBetween - padV * 2.0f);
         CGFloat artSide = floorf((float)MIN(w - 76.0f, availH));
-        artSide = MAX(108.0f, MIN(220.0f, artSide));
+        artSide = MAX(86.0f, MIN(220.0f, artSide));
         CGFloat artX = floorf((float)((w - artSide) * 0.5f));
-        CGFloat artY = floorf((float)(artTopMin + (availH - artSide) * 0.5f));
+        CGFloat artY = floorf((float)(artTopMin + (spaceBetween - artSide) * 0.5f));
         if (CGAffineTransformIsIdentity(self.expandedArtShadow.transform)) {
             self.expandedArtShadow.frame = CGRectMake(artX, artY, artSide, artSide);
             self.expandedArtView.frame = self.expandedArtShadow.bounds;
@@ -3949,7 +3951,15 @@ static void LM18CleanStockNotificationChromeInView(UIView *root, UIView *keepCar
                 sub.hidden = YES;
                 sub.alpha = 0.0f;
             } else if (sub.bounds.size.width >= 20.0f && sub.bounds.size.height >= 20.0f) {
-                sub.layer.cornerRadius = 7.5f;
+                CGFloat targetD = 25.0f;
+                if (sub.frame.size.width > targetD + 0.5f || sub.frame.size.height > targetD + 0.5f) {
+                    CGPoint c = sub.center;
+                    sub.frame = CGRectMake(floorf((float)(c.x - targetD * 0.5f)),
+                                           floorf((float)(c.y - targetD * 0.5f)),
+                                           targetD, targetD);
+                }
+                sub.contentMode = UIViewContentModeScaleAspectFit;
+                sub.layer.cornerRadius = 6.2f;
                 sub.clipsToBounds = YES;
             }
             continue;
@@ -3970,18 +3980,31 @@ static void LM18CleanStockNotificationChromeInView(UIView *root, UIView *keepCar
 
 static void LM18ClampLabelsInsideWidth(UIView *root, CGFloat maxRightX, int depth) {
     if (!root || depth > 4) return;
+    CGFloat superH = root.bounds.size.height;
     for (UIView *sub in root.subviews) {
         if (sub.tag == 180901) continue;
         if ([sub isKindOfClass:[UILabel class]]) {
             CGRect f = sub.frame;
+            BOOL changed = NO;
+            BOOL isRightTimestamp = (f.origin.x > maxRightX * 0.45f);
             if (f.origin.x + f.size.width > maxRightX) {
-                if (f.origin.x > maxRightX * 0.50f) {
-                    // Right-aligned timestamp ("bây giờ" / "1 phút trước"): shift cleanly inward!
+                if (isRightTimestamp) {
                     CGFloat overflow = (f.origin.x + f.size.width) - maxRightX;
                     f.origin.x = MAX(0.0f, f.origin.x - overflow);
                 } else {
                     f.size.width = MAX(40.0f, maxRightX - f.origin.x);
                 }
+                changed = YES;
+            }
+            // Vertically center right-side timestamp ("bây giờ" / "1 phút trước") inside the pill!
+            if (isRightTimestamp && superH >= 32.0f && f.size.height < superH - 6.0f) {
+                CGFloat centeredY = floorf((float)((superH - f.size.height) * 0.5f));
+                if (fabsf((float)(f.origin.y - centeredY)) > 0.5f) {
+                    f.origin.y = centeredY;
+                    changed = YES;
+                }
+            }
+            if (changed) {
                 sub.frame = f;
             }
         } else if (depth < 4) {
@@ -4061,6 +4084,16 @@ static void LM18StyleNotificationCell(UIView *cell) {
         }
     }
     LM18ClampLabelsInsideWidth(cell, w - 24.0f, 0);
+    // Re-center timestamp & keep app icon sleek after inner SBBulletinCellContentViewBase finishes layoutSubviews
+    __weak UIView *weakCell = cell;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *sc = weakCell;
+        if (sc && sc.superview && sc.bounds.size.width >= 100.0f) {
+            UIView *keep = [sc viewWithTag:180901];
+            LM18CleanStockNotificationChromeInView(sc, keep, 0);
+            LM18ClampLabelsInsideWidth(sc, sc.bounds.size.width - 24.0f, 0);
+        }
+    });
 }
 
 static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
