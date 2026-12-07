@@ -2428,6 +2428,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, assign) CGFloat bulletinRestOffsetY;
 @property (nonatomic, assign) BOOL inBulletinOrigLayout;
 @property (nonatomic, assign) BOOL isEnforcingBulletinLayout;
+@property (nonatomic, assign) BOOL userHasScrolledNotifs;
 @property (nonatomic, strong) UIButton *flashlightButton;
 @property (nonatomic, strong) UIButton *cameraButton;
 @property (nonatomic, strong) UIView *homeBarPill;
@@ -2748,11 +2749,16 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
     UITableView *tv = [self findTableViewInView:bv depth:0];
 
-    // 1. If iOS 6 placed the 1st notification in a floating view outside UITableView,
-    //    move its DIRECT container inside bv (never an inner child inside a clipped box!)
-    //    so it stays 100% visible right below "Trung tâm thông báo" / Music Card!
-    UIView *floating = [self findFloatingAlertViewInView:bv excludingTable:tv depth:0];
-    if (floating && !floating.hidden && CGAffineTransformIsIdentity(floating.transform)) {
+    // 1. If iOS 6 placed the 1st notification in a floating view outside UITableView
+    //    (only when UITableView itself has no visible list rows!), position its DIRECT
+    //    container inside bv cleanly so it stays 100% visible!
+    NSInteger tvRows = 0;
+    if (tv && !tv.hidden) {
+        NSInteger secs = [tv numberOfSections];
+        for (NSInteger s = 0; s < secs; s++) tvRows += [tv numberOfRowsInSection:s];
+    }
+    UIView *floating = (tvRows == 0) ? [self findFloatingAlertViewInView:bv excludingTable:tv depth:0] : nil;
+    if (floating && !floating.hidden && floating.alpha > 0.05f && CGAffineTransformIsIdentity(floating.transform)) {
         UIView *topFloating = floating;
         while (topFloating.superview && topFloating.superview != bv) {
             topFloating = topFloating.superview;
@@ -2773,10 +2779,6 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
                 if (!CGRectEqualToRect(floating.frame, innerRect)) {
                     floating.frame = innerRect;
                 }
-            }
-            // Hide "Trung tâm thông báo" header only if single floating alert is tucked directly under Music Card
-            if (self.notifHeaderBar && targetY < desiredLocalTop - 8.0f) {
-                self.notifHeaderBar.hidden = YES;
             }
         }
     }
@@ -2831,12 +2833,12 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     BOOL isUserScrolling = (tv.isTracking || tv.isDragging || tv.isDecelerating);
     BOOL insetChanged = (fabsf((float)(tv.contentInset.top - targetInsetTop)) > 1.0f ||
                          fabsf((float)(tv.contentInset.bottom - targetInsetBot)) > 1.0f);
-    BOOL wasNearRest = (self.notifScrollOffset <= 8.0f);
+    BOOL shouldHoldAtRest = (!self.userHasScrolledNotifs || self.notifScrollOffset <= 8.0f);
 
     if (insetChanged) {
         tv.contentInset = UIEdgeInsetsMake(targetInsetTop, 0.0f, targetInsetBot, 0.0f);
     }
-    if (!isUserScrolling && wasNearRest && fabsf((float)(tv.contentOffset.y - restOffsetY)) > 1.5f) {
+    if (!isUserScrolling && shouldHoldAtRest && fabsf((float)(tv.contentOffset.y - restOffsetY)) > 1.5f) {
         tv.contentOffset = CGPointMake(0.0f, restOffsetY);
     }
 
@@ -2898,6 +2900,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
 - (void)resetNotificationScrollAnimated:(BOOL)animated {
     self.notifScrollOffset = 0.0f;
+    self.userHasScrolledNotifs = NO;
     void (^applyReset)(void) = ^{
         self.clockHeaderView.transform = CGAffineTransformIdentity;
         self.clockHeaderView.alpha = 1.0f;
@@ -2931,7 +2934,25 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if (object == self.observedBulletinTable && [keyPath isEqualToString:@"contentOffset"]) {
         if (self.inBulletinOrigLayout || self.isEnforcingBulletinLayout) return;
         UITableView *tv = (UITableView *)object;
+        BOOL isUserTouching = (tv.isTracking || tv.isDragging);
+        if (isUserTouching) {
+            self.userHasScrolledNotifs = YES;
+        }
+        // Ignore programmatic iOS 6 auto-scrolls (e.g. scrollToRowAtIndexPath: when music starts
+        // or a new bulletin arrives) so Clock/Widgets/Music Card never jump off-screen on their own!
+        if (!self.userHasScrolledNotifs && !isUserTouching && !tv.isDecelerating) {
+            if (fabsf((float)(tv.contentOffset.y - self.bulletinRestOffsetY)) > 1.5f) {
+                self.isEnforcingBulletinLayout = YES;
+                tv.contentOffset = CGPointMake(0.0f, self.bulletinRestOffsetY);
+                self.isEnforcingBulletinLayout = NO;
+            }
+            [self applyNotificationScrollOffset:0.0f];
+            return;
+        }
         CGFloat dy = MAX(0.0f, tv.contentOffset.y - self.bulletinRestOffsetY);
+        if (dy <= 1.5f && !isUserTouching) {
+            self.userHasScrolledNotifs = NO;
+        }
         [self applyNotificationScrollOffset:dy];
     }
 }
@@ -5248,14 +5269,17 @@ static void LM18StyleNotificationCell(UIView *cell) {
     // Clean stock glossy backgrounds & dividers cleanly at all subview levels
     LM18CleanStockNotificationChromeInView(cell, card, 0);
 
-    // Shrink BOTH contentView AND its inner bulletin content view to fit inside the plump rounded pill,
-    // and vertically center inner content inside the taller 64pt iOS 18 row!
+    // On iOS 6 SBAwayBulletinCell, title ("Discord"), message, and timestamp ("bây giờ") are drawn
+    // directly by SBBulletinCellContentViewBase's drawRect: near the top of contentView (~y=5..40pt).
+    // Shifting contentView down by +8.5pt (or +10pt on taller rows) vertically centers all drawn text
+    // inside the plump 64pt glass pill, while LM18CenterAppIconsInCell keeps the 28x28 icon dead-center!
     CGFloat innerW = w - 24.0f;
+    CGFloat textTopPad = (h >= 70.0f) ? 10.0f : 8.5f;
     if (tc && CGAffineTransformIsIdentity(tc.contentView.transform)) {
-        tc.contentView.frame = CGRectMake(8.0f, 0.0f, innerW, h);
+        tc.contentView.frame = CGRectMake(8.0f, textTopPad, innerW, MAX(40.0f, h - textTopPad));
         tc.contentView.clipsToBounds = YES;
         for (UIView *sub in tc.contentView.subviews) {
-            if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.hidden) continue;
+            if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.hidden) continue;
             if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
             CGRect sf = sub.frame;
             BOOL mod = NO;
@@ -5263,12 +5287,9 @@ static void LM18StyleNotificationCell(UIView *cell) {
                 sf.size.width = MAX(60.0f, innerW - sf.origin.x);
                 mod = YES;
             }
-            if (sf.size.height > 20.0f && sf.size.height < h - 4.0f) {
-                CGFloat cy = floorf((float)((h - sf.size.height) * 0.5f));
-                if (fabsf((float)(sf.origin.y - cy)) > 0.5f) {
-                    sf.origin.y = cy;
-                    mod = YES;
-                }
+            if (sf.size.height > h - textTopPad + 0.5f) {
+                sf.size.height = MAX(40.0f, h - textTopPad);
+                mod = YES;
             }
             if (mod) {
                 sub.frame = sf;
@@ -5278,13 +5299,22 @@ static void LM18StyleNotificationCell(UIView *cell) {
         }
     }
     for (UIView *sub in cell.subviews) {
-        if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub == tc.contentView || sub.hidden) continue;
+        if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub == tc.contentView || sub.hidden) continue;
         if (!CGAffineTransformIsIdentity(sub.transform)) continue;
         if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
         CGRect sf = sub.frame;
+        BOOL mod = NO;
         if (sf.origin.x + sf.size.width > (w - 16.0f) + 0.5f) {
             if (sf.origin.x < 8.0f) sf.origin.x = 8.0f;
             sf.size.width = MAX(60.0f, (w - 16.0f) - sf.origin.x);
+            mod = YES;
+        }
+        if (sf.size.height >= h - 4.0f && sf.origin.y < 4.0f) {
+            sf.origin.y = textTopPad;
+            sf.size.height = MAX(40.0f, h - textTopPad);
+            mod = YES;
+        }
+        if (mod) {
             sub.frame = sf;
             [sub setNeedsLayout];
             [sub setNeedsDisplay];
@@ -5294,12 +5324,21 @@ static void LM18StyleNotificationCell(UIView *cell) {
     LM18CenterNotificationContentInCell(cell);
     LM18EnsureNotifCellGestures(cell);
 
-    // Re-center title, message, timestamp & app icon cleanly after inner SBBulletinCellContentViewBase finishes layoutSubviews
+    // Re-apply contentView vertical centering & app icon centering after inner SBBulletinCellContentViewBase finishes layoutSubviews
     __weak UIView *weakCell = cell;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *sc = weakCell;
         if (sc && sc.superview && sc.bounds.size.width >= 100.0f) {
             UIView *keep = [sc viewWithTag:180901];
+            if ([sc isKindOfClass:[UITableViewCell class]]) {
+                UITableViewCell *stc = (UITableViewCell *)sc;
+                if (CGAffineTransformIsIdentity(stc.contentView.transform)) {
+                    CGFloat sh = sc.bounds.size.height;
+                    CGFloat sw = sc.bounds.size.width - 24.0f;
+                    CGFloat sp = (sh >= 70.0f) ? 10.0f : 8.5f;
+                    stc.contentView.frame = CGRectMake(8.0f, sp, sw, MAX(40.0f, sh - sp));
+                }
+            }
             LM18CleanStockNotificationChromeInView(sc, keep, 0);
             LM18CenterAppIconsInCell(sc, sc, 0);
             LM18CenterNotificationContentInCell(sc);
@@ -5545,6 +5584,7 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
     gLM18BulletinListController = self;
+    [LM18LockController sharedController].userHasScrolledNotifs = YES;
     %orig;
     if (scrollView) {
         LM18CleanBulletinListHierarchy(scrollView, 0);
