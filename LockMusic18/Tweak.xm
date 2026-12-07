@@ -2482,6 +2482,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)openNotificationForCell:(UIView *)cell;
 - (void)deleteNotificationForCell:(UIView *)cell;
 - (void)clearAllNotifications;
+- (UIView *)bulletinListViewInAwayView:(SBAwayView *)awayView;
 - (void)enforceBulletinTableLayoutInView:(UIView *)bv;
 @end
 
@@ -2716,10 +2717,10 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 - (CGFloat)notificationRestTopYForBounds:(CGRect)bounds {
     CGFloat h = bounds.size.height;
     BOOL tall = (h >= 520.0f);
-    CGFloat widgetsBottom = tall ? 210.0f : 190.0f;
+    CGFloat widgetsBottom = tall ? 210.0f : 186.0f;
     if (self.cardVisible && !self.isExpanded && ![self isUnlockSuppressed]) {
         CGFloat cardH = 142.0f;
-        return floorf((float)(widgetsBottom + 4.0f + cardH + 28.0f));
+        return floorf((float)(widgetsBottom + 2.0f + cardH + 28.0f));
     }
     return floorf((float)(widgetsBottom + 32.0f));
 }
@@ -2730,7 +2731,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     CGFloat bottomButtonsTop = h - 74.0f;
     // Full scrollable iOS 18 notification viewport from below Status Bar to right above Flashlight/Camera!
     CGFloat topY = 22.0f;
-    CGFloat availH = MAX(140.0f, bottomButtonsTop - 2.0f - topY);
+    CGFloat availH = MAX(140.0f, bottomButtonsTop - topY);
     return CGRectMake(0.0f, topY, w, floorf((float)availH));
 }
 
@@ -2749,15 +2750,10 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
     UITableView *tv = [self findTableViewInView:bv depth:0];
 
-    // 1. If iOS 6 placed the 1st notification in a floating view outside UITableView
-    //    (only when UITableView itself has no visible list rows!), position its DIRECT
-    //    container inside bv cleanly so it stays 100% visible!
-    NSInteger tvRows = 0;
-    if (tv && !tv.hidden) {
-        NSInteger secs = [tv numberOfSections];
-        for (NSInteger s = 0; s < secs; s++) tvRows += [tv numberOfRowsInSection:s];
-    }
-    UIView *floating = (tvRows == 0) ? [self findFloatingAlertViewInView:bv excludingTable:tv depth:0] : nil;
+    // 1. Closed-loop check for any floating 1st notification view OUTSIDE UITableView:
+    //    Measure its actual screen Y in awayView and shift its direct container inside bv
+    //    so its visual top lands dead-on at restTopY (below Widgets / Music Card & header)!
+    UIView *floating = [self findFloatingAlertViewInView:bv excludingTable:tv depth:0];
     if (floating && !floating.hidden && floating.alpha > 0.05f && CGAffineTransformIsIdentity(floating.transform)) {
         UIView *topFloating = floating;
         while (topFloating.superview && topFloating.superview != bv) {
@@ -2766,13 +2762,11 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
         if (topFloating && topFloating != tv && (!tv || ![tv isDescendantOfView:topFloating]) &&
             CGAffineTransformIsIdentity(topFloating.transform)) {
             CGFloat floatH = MAX(64.0f, MIN(74.0f, floating.bounds.size.height));
-            CGFloat maxSafeY = MAX(0.0f, targetBV.size.height - floatH);
-            CGFloat targetY = MIN(desiredLocalTop, maxSafeY);
             topFloating.clipsToBounds = NO;
-            if (fabsf((float)(topFloating.frame.origin.y - targetY)) > 1.0f ||
+            if (fabsf((float)(topFloating.frame.origin.y - desiredLocalTop)) > 1.0f ||
                 fabsf((float)(topFloating.frame.size.width - targetBV.size.width)) > 1.0f ||
                 fabsf((float)(topFloating.frame.size.height - floatH)) > 1.0f) {
-                topFloating.frame = CGRectMake(0.0f, targetY, targetBV.size.width, floatH);
+                topFloating.frame = CGRectMake(0.0f, desiredLocalTop, targetBV.size.width, floatH);
             }
             if (floating != topFloating) {
                 CGRect innerRect = CGRectMake(0.0f, 0.0f, targetBV.size.width, floatH);
@@ -2791,6 +2785,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
     // 2. Collapse stock iOS 6 spacer tableHeaderView / tableFooterView height to 0pt
     //    so Row 0 never sits ~320pt below "Trung tâm thông báo"!
+    BOOL collapsedHeader = NO;
     if (tv.tableHeaderView) {
         UIView *hdr = tv.tableHeaderView;
         hdr.hidden = YES;
@@ -2800,6 +2795,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
             hf.size.height = 0.0f;
             hdr.frame = hf;
             tv.tableHeaderView = hdr;
+            collapsedHeader = YES;
         }
     }
     if (tv.tableFooterView) {
@@ -2815,12 +2811,18 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     }
     tv.sectionHeaderHeight = 0.0f;
     tv.sectionFooterHeight = 0.0f;
+    if (collapsedHeader) {
+        [tv layoutIfNeeded];
+    }
 
-    // 3. Measure actual Row 0 Y inside UITableView so Row 0 lands dead-on at restTopY (ZERO gap!)
+    // 3. Closed-loop measurement of Row 0 inside UITableView:
+    //    Also check the actual rendered visual Y of Row 0 (e.g. SBAwayBulletinFloatingCell
+    //    centered vertically at ~177pt by iOS 6 when the 1st message arrives fresh!).
     CGFloat row0Y = 0.0f;
     if ([tv numberOfSections] > 0 && [tv numberOfRowsInSection:0] > 0) {
-        CGRect r0 = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
-        if (isfinite(r0.origin.y) && r0.origin.y > 0.0f) {
+        NSIndexPath *ip0 = [NSIndexPath indexPathForRow:0 inSection:0];
+        CGRect r0 = [tv rectForRowAtIndexPath:ip0];
+        if (isfinite(r0.origin.y) && r0.origin.y > 0.0f && r0.origin.y <= 20.0f) {
             row0Y = r0.origin.y;
         }
     }
@@ -2828,20 +2830,39 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     CGFloat restOffsetY = row0Y - desiredLocalTop;
     CGFloat targetInsetTop = MAX(0.0f, -restOffsetY);
     CGFloat targetInsetBot = 180.0f;
-    self.bulletinRestOffsetY = restOffsetY;
 
     BOOL isUserScrolling = (tv.isTracking || tv.isDragging || tv.isDecelerating);
-    BOOL insetChanged = (fabsf((float)(tv.contentInset.top - targetInsetTop)) > 1.0f ||
-                         fabsf((float)(tv.contentInset.bottom - targetInsetBot)) > 1.0f);
     BOOL shouldHoldAtRest = (!self.userHasScrolledNotifs || self.notifScrollOffset <= 8.0f);
 
-    if (insetChanged) {
+    if (fabsf((float)(tv.contentInset.top - targetInsetTop)) > 1.0f ||
+        fabsf((float)(tv.contentInset.bottom - targetInsetBot)) > 1.0f) {
         tv.contentInset = UIEdgeInsetsMake(targetInsetTop, 0.0f, targetInsetBot, 0.0f);
     }
     if (!isUserScrolling && shouldHoldAtRest && fabsf((float)(tv.contentOffset.y - restOffsetY)) > 1.5f) {
         tv.contentOffset = CGPointMake(0.0f, restOffsetY);
     }
 
+    // 4. Final closed-loop visual verification: if Row 0 cell (e.g. SBAwayBulletinFloatingCell)
+    //    still renders above/below restTopY in awayView (like iOS 6 centering the 1st message!),
+    //    shift tv's contentInset/contentOffset by the exact visual delta so it lands dead-on at restTopY!
+    if (!isUserScrolling && shouldHoldAtRest && [tv numberOfSections] > 0 && [tv numberOfRowsInSection:0] > 0) {
+        UITableViewCell *cell0 = [tv cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+        if (cell0 && !cell0.hidden && cell0.superview) {
+            CGRect visInAway = [self.awayView convertRect:cell0.bounds fromView:cell0];
+            CGFloat errY = visInAway.origin.y - restTopY;
+            if (fabsf((float)errY) > 2.0f && fabsf((float)errY) < 260.0f) {
+                CGFloat correctedOffsetY = tv.contentOffset.y + errY;
+                CGFloat neededInsetTop = MAX(targetInsetTop, -correctedOffsetY);
+                if (fabsf((float)(tv.contentInset.top - neededInsetTop)) > 1.0f) {
+                    tv.contentInset = UIEdgeInsetsMake(neededInsetTop, 0.0f, targetInsetBot, 0.0f);
+                }
+                tv.contentOffset = CGPointMake(0.0f, correctedOffsetY);
+                restOffsetY = correctedOffsetY;
+            }
+        }
+    }
+
+    self.bulletinRestOffsetY = restOffsetY;
     self.isEnforcingBulletinLayout = NO;
 }
 
@@ -2979,7 +3000,17 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if (self.isExpanded) {
         [self setExpanded:NO animated:YES];
     }
+    self.userHasScrolledNotifs = NO;
+    self.notifScrollOffset = 0.0f;
     [self handleBulletinLayoutChanged];
+    // Re-enforce after iOS 6 finishes animating a fresh 1st floating notification onto Lock Screen
+    __weak LM18LockController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LM18LockController *ss = weakSelf;
+        if (ss && ss.awayView && !ss.isExpanded && ![ss isUnlockSuppressed]) {
+            [ss layoutForAwayView:ss.awayView];
+        }
+    });
 }
 
 #pragma mark - View Creation, Layout & Z-Order (60fps Single Container)
@@ -3205,7 +3236,7 @@ static UIImage *LM18ClearXIconImage(void) {
     CGFloat w = bounds.size.width;
     CGFloat h = bounds.size.height;
     BOOL tall = (h >= 520.0f);
-    CGFloat widgetsY = tall ? 158.0f : 138.0f;
+    CGFloat widgetsY = tall ? 158.0f : 134.0f;
     CGFloat widgetsH = 52.0f;
     CGFloat btnD = 42.0f;
     CGFloat btnY = h - btnD - 32.0f;
@@ -3215,7 +3246,7 @@ static UIImage *LM18ClearXIconImage(void) {
     CGFloat lowCardY = floorf((float)(btnY - 14.0f - cardH));
     CGFloat cardY = lowCardY;
     if (hasNotifs && !expanded) {
-        cardY = floorf((float)(widgetsY + widgetsH + 4.0f));
+        cardY = floorf((float)(widgetsY + widgetsH + 2.0f));
     }
     return CGRectMake(cardX, cardY, cardW, cardH);
 }
@@ -3318,14 +3349,14 @@ static UIImage *LM18ClearXIconImage(void) {
     }
 
     // 1. Header (Top-edge Padlock + Date + Vertically Centered iOS 18 Clock)
-    CGFloat headerY = tall ? 4.0f : 3.0f;
-    CGFloat headerH = tall ? 152.0f : 135.0f;
+    CGFloat headerY = tall ? 4.0f : 2.0f;
+    CGFloat headerH = tall ? 152.0f : 132.0f;
     if (CGAffineTransformIsIdentity(self.clockHeaderView.transform)) {
         self.clockHeaderView.frame = CGRectMake(0.0f, headerY, w, headerH);
     }
 
     // 2. Widgets Row (Clock sits dead-center between Date & Widgets, 52pt circles!)
-    CGFloat widgetsY = tall ? 158.0f : 138.0f;
+    CGFloat widgetsY = tall ? 158.0f : 134.0f;
     CGFloat widgetsH = 52.0f;
     if (CGAffineTransformIsIdentity(self.widgetsRowView.transform)) {
         self.widgetsRowView.frame = CGRectMake(0.0f, widgetsY, w, widgetsH);
@@ -3996,8 +4027,18 @@ static UIImage *LM18ClearXIconImage(void) {
         return;
     }
     if (visible) {
+        self.userHasScrolledNotifs = NO;
+        self.notifScrollOffset = 0.0f;
         [self layoutForAwayView:self.awayView];
         self.cardView.hidden = NO;
+        __weak LM18LockController *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            LM18LockController *ss = weakSelf;
+            if (ss && ss.awayView && !ss.isExpanded && ![ss isUnlockSuppressed]) {
+                UIView *bv = [ss bulletinListViewInAwayView:ss.awayView];
+                if (bv) [ss enforceBulletinTableLayoutInView:bv];
+            }
+        });
         if (!animated) {
             self.cardView.alpha = 1.0f;
             self.cardView.transform = CGAffineTransformIdentity;
@@ -5069,8 +5110,17 @@ static void LM18CenterAppIconsInCell(UIView *root, UIView *cell, int depth) {
 @property (nonatomic, weak) UIView *cell;
 @property (nonatomic, strong) UIPanGestureRecognizer *swipePan;
 @property (nonatomic, strong) UITapGestureRecognizer *tapGR;
+@property (nonatomic, assign) BOOL isSliding;
 - (id)initWithCell:(UIView *)cell;
 @end
+
+static char kLM18NotifGestureKey;
+
+static BOOL LM18IsCellSliding(UIView *cell) {
+    if (!cell) return NO;
+    LM18NotifCellGestureHandler *h = objc_getAssociatedObject(cell, &kLM18NotifGestureKey);
+    return (h != nil && h.isSliding);
+}
 
 @implementation LM18NotifCellGestureHandler
 
@@ -5158,9 +5208,11 @@ static void LM18CenterAppIconsInCell(UIView *root, UIView *cell, int depth) {
 
     if (pan.state == UIGestureRecognizerStateBegan) {
         LM18RestartLockScreenDimTimer();
+        self.isSliding = YES;
         return;
     }
     if (pan.state == UIGestureRecognizerStateChanged) {
+        self.isSliding = YES;
         CGFloat dx = MIN(0.0f, tr.x);
         [self applyHorizontalSlide:dx toCell:c];
         return;
@@ -5170,25 +5222,28 @@ static void LM18CenterAppIconsInCell(UIView *root, UIView *cell, int depth) {
         BOOL shouldDelete = (pan.state == UIGestureRecognizerStateEnded) &&
                             (dx <= -88.0f || (vel.x <= -520.0f && dx <= -40.0f));
         if (shouldDelete) {
+            self.isSliding = YES;
             LM18FluidAnimate(0.22, ^{
                 [self applyHorizontalSlide:-w toCell:c];
                 c.alpha = 0.0f;
             }, ^(BOOL finished) {
                 [self applyHorizontalSlide:0.0f toCell:c];
                 c.alpha = 1.0f;
+                self.isSliding = NO;
                 [[LM18LockController sharedController] deleteNotificationForCell:c];
             });
         } else {
+            self.isSliding = YES;
             LM18FluidAnimate(0.28, ^{
                 [self applyHorizontalSlide:0.0f toCell:c];
-            }, nil);
+            }, ^(BOOL finished) {
+                self.isSliding = NO;
+            });
         }
     }
 }
 
 @end
-
-static char kLM18NotifGestureKey;
 
 static void LM18EnsureNotifCellGestures(UIView *cell) {
     if (!cell) return;
@@ -5200,7 +5255,7 @@ static void LM18EnsureNotifCellGestures(UIView *cell) {
 }
 
 static void LM18StyleNotificationCell(UIView *cell) {
-    if (!cell) return;
+    if (!cell || LM18IsCellSliding(cell)) return;
     CGFloat w = cell.bounds.size.width;
     CGFloat h = cell.bounds.size.height;
     if (w < 100.0f || h < 20.0f) return;
@@ -5328,7 +5383,7 @@ static void LM18StyleNotificationCell(UIView *cell) {
     __weak UIView *weakCell = cell;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *sc = weakCell;
-        if (sc && sc.superview && sc.bounds.size.width >= 100.0f) {
+        if (sc && !LM18IsCellSliding(sc) && sc.superview && sc.bounds.size.width >= 100.0f) {
             UIView *keep = [sc viewWithTag:180901];
             if ([sc isKindOfClass:[UITableViewCell class]]) {
                 UITableViewCell *stc = (UITableViewCell *)sc;
@@ -5456,6 +5511,7 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 %hook SBAwayListItemCell
 
 - (void)layoutSubviews {
+    if (LM18IsCellSliding(self)) return;
     %orig;
     LM18StyleNotificationCell(self);
 }
@@ -5470,6 +5526,7 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 %hook SBAwayBulletinCell
 
 - (void)layoutSubviews {
+    if (LM18IsCellSliding(self)) return;
     %orig;
     LM18StyleNotificationCell(self);
 }
@@ -5496,13 +5553,24 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 }
 
 - (void)layoutSubviews {
+    if (LM18IsCellSliding(self)) return;
     %orig;
     LM18StyleNotificationCell(self);
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if (ctrl.awayView && !ctrl.isExpanded && !ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
+        UIView *bv = [ctrl bulletinListViewInAwayView:ctrl.awayView];
+        if (bv) [ctrl enforceBulletinTableLayoutInView:bv];
+    }
 }
 
 - (void)didMoveToSuperview {
     %orig;
     LM18StyleNotificationCell(self);
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if (ctrl.awayView && !ctrl.isExpanded && !ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
+        UIView *bv = [ctrl bulletinListViewInAwayView:ctrl.awayView];
+        if (bv) [ctrl enforceBulletinTableLayoutInView:bv];
+    }
 }
 
 %end
