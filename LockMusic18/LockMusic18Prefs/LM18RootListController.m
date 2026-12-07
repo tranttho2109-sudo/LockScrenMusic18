@@ -55,7 +55,7 @@ static void LM18PrefsNotifySpringBoard(void) {
 @property (nonatomic, strong) UIView *previewHeader;
 @property (nonatomic, strong) UIView *previewCard;
 @property (nonatomic, strong) UILabel *previewDateLabel;
-@property (nonatomic, strong) UILabel *previewTimeLabel;
+@property (nonatomic, strong) UIImageView *previewTimeView;
 @property (nonatomic, strong) UILabel *previewWidgetLabel;
 @property (nonatomic, strong) UILabel *previewMetaLabel;
 - (void)updateLivePreview;
@@ -95,7 +95,8 @@ static void LM18PrefsNotifySpringBoard(void) {
     self.previewCard.frame = CGRectMake(9.0f, 10.0f, w - 18.0f, 118.0f);
     CGFloat cw = self.previewCard.bounds.size.width;
     self.previewDateLabel.frame = CGRectMake(10.0f, 9.0f, cw - 20.0f, 18.0f);
-    self.previewTimeLabel.frame = CGRectMake(10.0f, 25.0f, cw - 20.0f, 46.0f);
+    self.previewTimeView.transform = CGAffineTransformIdentity;
+    self.previewTimeView.frame = CGRectMake(10.0f, 25.0f, cw - 20.0f, 46.0f);
     self.previewWidgetLabel.frame = CGRectMake(10.0f, 74.0f, cw - 20.0f, 17.0f);
     self.previewMetaLabel.frame = CGRectMake(10.0f, 95.0f, cw - 20.0f, 15.0f);
 }
@@ -125,13 +126,10 @@ static void LM18PrefsNotifySpringBoard(void) {
         self.previewDateLabel.text = @"Th\u1ee9 Hai, 7 th\u00e1ng 12";
         [card addSubview:self.previewDateLabel];
 
-        self.previewTimeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        self.previewTimeLabel.backgroundColor = [UIColor clearColor];
-        self.previewTimeLabel.textAlignment = NSTextAlignmentCenter;
-        self.previewTimeLabel.font = [UIFont fontWithName:@"AvenirNext-DemiBold" size:42.0f];
-        if (!self.previewTimeLabel.font) self.previewTimeLabel.font = [UIFont boldSystemFontOfSize:42.0f];
-        self.previewTimeLabel.text = @"11:41";
-        [card addSubview:self.previewTimeLabel];
+        self.previewTimeView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        self.previewTimeView.backgroundColor = [UIColor clearColor];
+        self.previewTimeView.contentMode = UIViewContentModeCenter;
+        [card addSubview:self.previewTimeView];
 
         self.previewWidgetLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.previewWidgetLabel.backgroundColor = [UIColor clearColor];
@@ -195,7 +193,6 @@ static void LM18PrefsNotifySpringBoard(void) {
     }
     if (!widColor) widColor = clkColor;
 
-    UIColor *clkFinal = [clkColor colorWithAlphaComponent:alpha];
     self.previewDateLabel.textColor = [clkColor colorWithAlphaComponent:alpha * 0.96f];
     self.previewWidgetLabel.textColor = widColor;
     self.previewMetaLabel.text = [NSString stringWithFormat:@"\u0110\u1ed9 r\u00f5: %d%%   \u2022   \u0110\u1ed9 ph\u00ecnh: %d%%",
@@ -204,20 +201,35 @@ static void LM18PrefsNotifySpringBoard(void) {
 
     UIFont *pf = [UIFont fontWithName:@"AvenirNext-DemiBold" size:42.0f];
     if (!pf) pf = [UIFont boldSystemFontOfSize:42.0f];
-    if (plump > 0.01f && [self.previewTimeLabel respondsToSelector:@selector(setAttributedText:)]) {
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                               pf, NSFontAttributeName,
-                               clkFinal, NSForegroundColorAttributeName,
-                               clkFinal, NSStrokeColorAttributeName,
-                               [NSNumber numberWithFloat:(float)(-(plump * 6.0f))], NSStrokeWidthAttributeName,
-                               nil];
-        self.previewTimeLabel.attributedText = [[NSAttributedString alloc] initWithString:@"11:41" attributes:attrs];
-        self.previewTimeLabel.transform = CGAffineTransformMakeScale(1.0f + plump * 0.08f, 1.0f);
+    NSString *sample = @"11:41";
+    CGSize tSz = [sample sizeWithFont:pf];
+    CGSize imgSz = CGSizeMake(ceilf((float)tSz.width) + 20.0f, 46.0f);
+    UIGraphicsBeginImageContextWithOptions(imgSz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGPoint pt = CGPointMake((imgSz.width - tSz.width) * 0.5f, (imgSz.height - tSz.height) * 0.5f);
+    CGContextBeginTransparencyLayer(ctx, NULL);
+    UIColor *opaque = [clkColor colorWithAlphaComponent:1.0f];
+    [opaque setFill];
+    [opaque setStroke];
+    if (plump > 0.01f) {
+        CGContextSetLineWidth(ctx, plump * 3.0f);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetTextDrawingMode(ctx, kCGTextFillStroke);
+        [sample drawAtPoint:pt withFont:pf];
     } else {
-        self.previewTimeLabel.transform = CGAffineTransformIdentity;
-        self.previewTimeLabel.font = pf;
-        self.previewTimeLabel.textColor = clkFinal;
-        self.previewTimeLabel.text = @"11:41";
+        CGContextSetTextDrawingMode(ctx, kCGTextFill);
+        [sample drawAtPoint:pt withFont:pf];
+    }
+    CGContextEndTransparencyLayer(ctx);
+    UIImage *previewImg = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+
+    self.previewTimeView.transform = CGAffineTransformIdentity;
+    self.previewTimeView.image = previewImg;
+    self.previewTimeView.alpha = alpha;
+    if (plump > 0.01f) {
+        self.previewTimeView.transform = CGAffineTransformMakeScale(1.0f + plump * 0.07f, 1.0f);
     }
 }
 
