@@ -8,6 +8,6 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = LockMusic18
 LockMusic18_FILES = Tweak.xm
 LockMusic18_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
-LockMusic18_FRAMEWORKS = UIKit Foundation CoreGraphics CoreText QuartzCore Accelerate MediaPlayer AVFoundation
+LockMusic18_FRAMEWORKS = UIKit Foundation CoreGraphics CoreText QuartzCore Accelerate MediaPlayer AVFoundation AudioToolbox
 
 include $(THEOS_MAKE_PATH)/tweak.mk
