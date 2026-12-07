@@ -103,6 +103,9 @@
 @end
 
 @interface SBAwayBulletinListView : UIView
+- (int)viewStyle;
+- (void)setViewStyle:(int)style;
+- (void)setViewStyle:(int)style withFloatingAlert:(BOOL)floating;
 @end
 
 @interface SBAwayListItemCell : UITableViewCell
@@ -130,6 +133,12 @@
 @end
 
 @interface SBAwayBulletinListController : NSObject
+- (SBAwayBulletinListView *)view;
+- (int)viewStyle;
+- (void)setViewStyle:(int)style;
+- (void)_setViewStyle:(int)style;
+- (void)_killFloatingAlert;
+- (void)clearFloatingAlert;
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
 - (void)observer:(id)observer removeBulletin:(id)bulletin;
 - (void)observer:(id)observer modifyBulletin:(id)bulletin;
@@ -3464,7 +3473,7 @@ static UIImage *LM18ClearXIconImage(void) {
     UIImage *cardBg = (self.isExpanded && self.cachedArtBlur) ? self.cachedArtBlur : self.cachedWallpaperBlur;
     if (CGAffineTransformIsIdentity(self.cardView.transform)) {
         if (notifStateChanged && self.cardVisible && !self.cardView.hidden) {
-            LM18FluidAnimate(0.30, ^{
+            LM18GentleUnlockAnimate(0.44, ^{
                 self.cardView.frame = targetCardFrame;
                 if (cardBg) [self.cardView updateBackdropImage:cardBg screenBounds:bounds];
             }, nil);
@@ -4489,12 +4498,33 @@ static UIImage *LM18ClearXIconImage(void) {
         }
     } @catch (NSException *e) {
     }
-    for (id item in snapshot) {
-        [self removeBulletinsOfListItem:item];
-    }
-    [self resetNotificationScrollAnimated:YES];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self handleBulletinLayoutChanged];
+    if (snapshot.count == 0) return;
+
+    NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
+    LM18GentleUnlockAnimate(0.44, ^{
+        for (UIView *nv in nViews) {
+            nv.alpha = 0.0f;
+            nv.transform = CGAffineTransformMakeTranslation(0.0f, -14.0f);
+        }
+        if (self.notifHeaderBar) {
+            self.notifHeaderBar.alpha = 0.0f;
+        }
+    }, ^(BOOL finished) {
+        for (id item in snapshot) {
+            [self removeBulletinsOfListItem:item];
+        }
+        for (UIView *nv in nViews) {
+            nv.transform = CGAffineTransformIdentity;
+            nv.alpha = 1.0f;
+        }
+        if (self.notifHeaderBar) {
+            self.notifHeaderBar.alpha = 1.0f;
+            self.notifHeaderBar.hidden = YES;
+        }
+        [self resetNotificationScrollAnimated:YES];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self handleBulletinLayoutChanged];
+        });
     });
 }
 
@@ -5296,7 +5326,7 @@ static BOOL LM18IsCellSliding(UIView *cell) {
                             (dx <= -88.0f || (vel.x <= -520.0f && dx <= -40.0f));
         if (shouldDelete) {
             self.isSliding = YES;
-            LM18FluidAnimate(0.22, ^{
+            LM18GentleUnlockAnimate(0.48, ^{
                 [self applyHorizontalSlide:-w toCell:c];
                 c.alpha = 0.0f;
             }, ^(BOOL finished) {
@@ -5307,7 +5337,7 @@ static BOOL LM18IsCellSliding(UIView *cell) {
             });
         } else {
             self.isSliding = YES;
-            LM18FluidAnimate(0.28, ^{
+            LM18GentleUnlockAnimate(0.42, ^{
                 [self applyHorizontalSlide:0.0f toCell:c];
             }, ^(BOOL finished) {
                 self.isSliding = NO;
@@ -5651,7 +5681,122 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 
 %end
 
+static int gLM18DetectedListViewStyle = -1;
+static CFAbsoluteTime gLM18LastStyleFlipTime = 0.0;
+
+static int LM18ReadBulletinViewStyle(SBAwayBulletinListController *blc, SBAwayBulletinListView *bv) {
+    if (bv && [bv respondsToSelector:@selector(viewStyle)]) {
+        return [bv viewStyle];
+    }
+    if (bv) {
+        @try {
+            id v = [bv valueForKey:@"_viewStyle"];
+            if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v intValue];
+        } @catch (NSException *e) {
+        }
+    }
+    if (blc && [blc respondsToSelector:@selector(viewStyle)]) {
+        return [blc viewStyle];
+    }
+    if (blc) {
+        @try {
+            id v = [blc valueForKey:@"_viewStyle"];
+            if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v intValue];
+        } @catch (NSException *e) {
+        }
+    }
+    return -1;
+}
+
+static void LM18ApplyListStyleToBulletinController(SBAwayBulletinListController *blc, SBAwayBulletinListView *bv, int listStyle) {
+    if (blc && [blc respondsToSelector:@selector(_killFloatingAlert)]) {
+        @try { [blc _killFloatingAlert]; } @catch (NSException *e) {}
+    }
+    if (blc && [blc respondsToSelector:@selector(clearFloatingAlert)]) {
+        @try { [blc clearFloatingAlert]; } @catch (NSException *e) {}
+    }
+    if (bv && [bv respondsToSelector:@selector(setViewStyle:withFloatingAlert:)]) {
+        @try { [bv setViewStyle:listStyle withFloatingAlert:NO]; } @catch (NSException *e) {}
+    } else if (bv && [bv respondsToSelector:@selector(setViewStyle:)]) {
+        @try { [bv setViewStyle:listStyle]; } @catch (NSException *e) {}
+    }
+    if (blc && [blc respondsToSelector:@selector(_setViewStyle:)]) {
+        @try { [blc _setViewStyle:listStyle]; } @catch (NSException *e) {}
+    } else if (blc && [blc respondsToSelector:@selector(setViewStyle:)]) {
+        @try { [blc setViewStyle:listStyle]; } @catch (NSException *e) {}
+    }
+}
+
+static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc, UITableView *tableView, UITableViewCell *cell) {
+    if (!blc || !cell) return;
+    SBAwayBulletinListView *bv = nil;
+    if ([blc respondsToSelector:@selector(view)]) {
+        id v = [blc view];
+        if ([v isKindOfClass:[UIView class]]) bv = (SBAwayBulletinListView *)v;
+    }
+    if (!bv) {
+        @try {
+            id v = [blc valueForKey:@"_view"];
+            if ([v isKindOfClass:[UIView class]]) bv = (SBAwayBulletinListView *)v;
+        } @catch (NSException *e) {
+        }
+    }
+
+    Class floatCls = NSClassFromString(@"SBAwayBulletinFloatingCell");
+    BOOL isFloating = (floatCls && [cell isKindOfClass:floatCls]);
+    int curStyle = LM18ReadBulletinViewStyle(blc, bv);
+
+    if (!isFloating) {
+        if (curStyle >= 0) {
+            gLM18DetectedListViewStyle = curStyle;
+        }
+        return;
+    }
+
+    // Floating 1st-alert cell detected! Auto-discover the opposite List style (zero enum guessing)
+    // and switch immediately to sleek uniform List Mode (with "bây giờ" + full scroll)!
+    int listStyle = (gLM18DetectedListViewStyle >= 0)
+        ? gLM18DetectedListViewStyle
+        : ((curStyle == 0) ? 1 : 0);
+    gLM18DetectedListViewStyle = listStyle;
+
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - gLM18LastStyleFlipTime < 0.35) return;
+    gLM18LastStyleFlipTime = now;
+
+    __weak SBAwayBulletinListController *weakBlc = blc;
+    __weak SBAwayBulletinListView *weakBv = bv;
+    __weak UITableView *weakTv = tableView;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SBAwayBulletinListController *sBlc = weakBlc;
+        SBAwayBulletinListView *sBv = weakBv;
+        UITableView *sTv = weakTv;
+        if (!sBlc) return;
+        LM18ApplyListStyleToBulletinController(sBlc, sBv, listStyle);
+        if (sTv) {
+            [sTv reloadData];
+        }
+        [[LM18LockController sharedController] handleBulletinLayoutChanged];
+    });
+}
+
 %hook SBAwayBulletinListView
+
+- (void)setViewStyle:(int)style {
+    if (gLM18DetectedListViewStyle >= 0) {
+        %orig(gLM18DetectedListViewStyle);
+        return;
+    }
+    %orig(style);
+}
+
+- (void)setViewStyle:(int)style withFloatingAlert:(BOOL)floating {
+    if (gLM18DetectedListViewStyle >= 0) {
+        %orig(gLM18DetectedListViewStyle, NO);
+        return;
+    }
+    %orig(style, floating);
+}
 
 - (void)setFrame:(CGRect)frame {
     LM18LockController *ctrl = [LM18LockController sharedController];
@@ -5706,6 +5851,7 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
     gLM18BulletinListController = self;
     UITableViewCell *cell = %orig;
     if (cell) {
+        LM18EnsureListModeForBulletinCell(self, tableView, cell);
         LM18StyleNotificationCell(cell);
     }
     return cell;
@@ -5714,6 +5860,11 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed {
     gLM18BulletinListController = self;
     %orig;
+    if (gLM18DetectedListViewStyle >= 0) {
+        SBAwayBulletinListView *bv = ([self respondsToSelector:@selector(view)] && [[self view] isKindOfClass:[UIView class]])
+            ? (SBAwayBulletinListView *)[self view] : nil;
+        LM18ApplyListStyleToBulletinController(self, bv, gLM18DetectedListViewStyle);
+    }
     [[LM18LockController sharedController] handleNewNotificationOrAlert];
 }
 
