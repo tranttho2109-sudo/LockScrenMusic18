@@ -5110,6 +5110,42 @@ static UIImage *P18CaptureBlurredLockWallpaper(UIView *lockView) {
     [self.dotsContainer.layer addAnimation:shake forKey:@"p18Shake"];
 }
 
+- (id)delegateFromHost {
+    SBDeviceLockView *lv = self.hostLockView;
+    if (!lv) return nil;
+    if ([lv respondsToSelector:@selector(delegate)]) {
+        id d = [lv delegate];
+        if (d) return d;
+    }
+    @try {
+        return [lv valueForKey:@"_delegate"];
+    } @catch (NSException *e) {
+    }
+    return nil;
+}
+
+- (void)submitPasscodeIfStillPending {
+    SBDeviceLockView *lv = self.hostLockView;
+    if (!lv || !self.window) return;
+    if ([self currentHostPasscode].length < 4) return;
+
+    SBDeviceLockEntryField *ef = [self entryFieldFromHost];
+    if ([lv respondsToSelector:@selector(deviceLockEntryFieldDidAcceptEntry:)]) {
+        [lv deviceLockEntryFieldDidAcceptEntry:ef];
+    }
+    if (!self.window || [self currentHostPasscode].length < 4) return;
+
+    if ([lv respondsToSelector:@selector(notifyDelegateThatPasscodeWasEntered)]) {
+        [lv notifyDelegateThatPasscodeWasEntered];
+    }
+    if (!self.window || [self currentHostPasscode].length < 4) return;
+
+    id del = [self delegateFromHost];
+    if (del && [del respondsToSelector:@selector(deviceLockViewPasscodeEntered:)]) {
+        [(id<P18DeviceLockDelegateFallback>)del deviceLockViewPasscodeEntered:lv];
+    }
+}
+
 - (void)forwardDigitToHost:(NSString *)digit {
     SBDeviceLockView *lv = self.hostLockView;
     if (!lv || digit.length == 0) return;
@@ -5119,35 +5155,42 @@ static UIImage *P18CaptureBlurredLockWallpaper(UIView *lockView) {
     id keypad = [self keypadFromHost];
     SBDeviceLockEntryField *ef = [self entryFieldFromHost];
 
+    BOOL appended = NO;
     if ([lv respondsToSelector:@selector(phonePad:appendString:)]) {
         [(SBDeviceLockViewWithKeypad *)lv phonePad:keypad appendString:digit];
-        if (beforeLen >= 3 || [self currentHostPasscode].length != beforeLen) {
-            return;
+        if ([self currentHostPasscode].length != beforeLen || !self.window) {
+            appended = YES;
         }
     }
 
-    if (ef && [ef respondsToSelector:@selector(appendString:)]) {
+    if (!appended && ef && [ef respondsToSelector:@selector(appendString:)]) {
         [ef appendString:digit];
-        if (beforeLen >= 3 || [self currentHostPasscode].length != beforeLen) {
-            return;
+        if ([self currentHostPasscode].length != beforeLen || !self.window) {
+            appended = YES;
         }
     }
 
-    NSString *next = [before stringByAppendingString:digit];
-    if ([lv respondsToSelector:@selector(setPasscode:)]) {
-        [lv setPasscode:next];
-    } else if (ef && [ef respondsToSelector:@selector(setStringValue:)]) {
-        [ef setStringValue:next];
-    }
-    if ([lv respondsToSelector:@selector(notifyDelegateThatPasscodeDidChange)]) {
-        [lv notifyDelegateThatPasscodeDidChange];
-    }
-    if (next.length >= 4) {
-        if ([lv respondsToSelector:@selector(notifyDelegateThatPasscodeWasEntered)]) {
-            [lv notifyDelegateThatPasscodeWasEntered];
-        } else if ([lv respondsToSelector:@selector(deviceLockEntryFieldDidAcceptEntry:)]) {
-            [lv deviceLockEntryFieldDidAcceptEntry:ef];
+    if (!appended) {
+        NSString *next = [before stringByAppendingString:digit];
+        if ([lv respondsToSelector:@selector(setPasscode:)]) {
+            [lv setPasscode:next];
+        } else if (ef && [ef respondsToSelector:@selector(setStringValue:)]) {
+            [ef setStringValue:next];
         }
+        if ([lv respondsToSelector:@selector(notifyDelegateThatPasscodeDidChange)]) {
+            [lv notifyDelegateThatPasscodeDidChange];
+        }
+    }
+
+    // If we now have 4 digits (and stock didn't auto-submit yet), explicitly trigger Enter!
+    if (self.window && (beforeLen >= 3 || [self currentHostPasscode].length >= 4)) {
+        __weak P18PasscodeOverlayView *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            P18PasscodeOverlayView *ss = weakSelf;
+            if (ss) {
+                [ss submitPasscodeIfStillPending];
+            }
+        });
     }
 }
 
