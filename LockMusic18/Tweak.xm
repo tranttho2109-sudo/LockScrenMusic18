@@ -10,6 +10,7 @@
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreText/CoreText.h>
 #import <Accelerate/Accelerate.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <AVFoundation/AVFoundation.h>
@@ -1237,10 +1238,86 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (void)updateClockAndDate;
 @end
 
+static NSString *LM18LoadCustomClockFontName(void) {
+    static BOOL triedLoad = NO;
+    static NSString *cachedPSName = nil;
+    if (triedLoad) return cachedPSName;
+    triedLoad = YES;
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *appSupDir = @"/Library/Application Support/LockMusic18";
+    NSString *chosenPath = nil;
+
+    // 1. Check /Library/Application Support/LockMusic18/ (preferred & .deb layout path)
+    NSArray *preferredNames = [NSArray arrayWithObjects:
+        @"LockClock.otf", @"LockClock.ttf",
+        @"SFSoftTime.otf", @"SFSoftTime.ttf",
+        @"SF-Pro-Rounded-Semibold.otf", @"SF-Pro-Rounded-Bold.otf",
+        @"SF-Pro-Display-Bold.otf", @"SF-Pro-Display-Semibold.otf", nil];
+    for (NSString *name in preferredNames) {
+        NSString *p = [appSupDir stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:p]) {
+            chosenPath = p;
+            break;
+        }
+    }
+    if (!chosenPath) {
+        NSArray *items = [fm contentsOfDirectoryAtPath:appSupDir error:nil];
+        for (NSString *name in items) {
+            NSString *low = [name lowercaseString];
+            if ([low hasSuffix:@".otf"] || [low hasSuffix:@".ttf"]) {
+                chosenPath = [appSupDir stringByAppendingPathComponent:name];
+                break;
+            }
+        }
+    }
+
+    // 2. Also check /var/mobile/Documents/LockClock.(otf|ttf) for quick iFile/3uTools drop-in!
+    if (!chosenPath) {
+        NSArray *docPaths = [NSArray arrayWithObjects:
+            @"/var/mobile/Documents/LockClock.otf",
+            @"/var/mobile/Documents/LockClock.ttf", nil];
+        for (NSString *p in docPaths) {
+            if ([fm fileExistsAtPath:p]) {
+                chosenPath = p;
+                break;
+            }
+        }
+    }
+
+    if (!chosenPath) return nil;
+
+    NSData *fontData = [NSData dataWithContentsOfFile:chosenPath];
+    if (!fontData || fontData.length < 128) return nil;
+
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)fontData);
+    if (!provider) return nil;
+    CGFontRef cgFont = CGFontCreateWithDataProvider(provider);
+    CGDataProviderRelease(provider);
+    if (!cgFont) return nil;
+
+    CFErrorRef err = NULL;
+    CTFontManagerRegisterGraphicsFont(cgFont, &err);
+    if (err) CFRelease(err);
+
+    CFStringRef psRef = CGFontCopyPostScriptName(cgFont);
+    CGFontRelease(cgFont);
+    if (psRef) {
+        cachedPSName = [(__bridge_transfer NSString *)psRef copy];
+    }
+    return cachedPSName;
+}
+
 @implementation LM18ClockHeaderView
 
 - (UIFont *)clockDigitFontForSize:(CGFloat)size {
-    // AvenirNext-DemiBold (600 weight): exact iOS 18 SF Pro Semibold thickness (not overly thick!)
+    // 1. Prefer user-supplied SF Pro Soft / SF Pro Rounded / SF Pro Display static font!
+    NSString *customName = LM18LoadCustomClockFontName();
+    if (customName.length > 0) {
+        UIFont *cf = [UIFont fontWithName:customName size:size];
+        if (cf) return cf;
+    }
+    // 2. Fallback: AvenirNext-DemiBold (built into iOS 6)
     UIFont *f = [UIFont fontWithName:@"AvenirNext-DemiBold" size:size];
     if (!f) f = [UIFont fontWithName:@"HelveticaNeue-Medium" size:size];
     if (!f) f = [UIFont boldSystemFontOfSize:size];
@@ -1308,8 +1385,10 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 - (CGFloat)opticalWidthForDigit:(NSString *)d font:(UIFont *)font {
     if (d.length == 0) return 0.0f;
     CGFloat rawW = [d sizeWithFont:font].width;
-    // Tighten built-in tabular sidebearing so digits match iOS 18 tight optical tracking!
-    CGFloat trim = [d isEqualToString:@"1"] ? 11.0f : 5.5f;
+    BOOL hasCustomFont = (LM18LoadCustomClockFontName().length > 0);
+    CGFloat trim = hasCustomFont
+        ? ([d isEqualToString:@"1"] ? 7.0f : 3.0f)
+        : ([d isEqualToString:@"1"] ? 11.0f : 5.5f);
     return MAX(20.0f, rawW - trim);
 }
 
@@ -1326,7 +1405,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     self.m0Label.font = tf;
     self.m1Label.font = tf;
 
-    CGFloat clockY = tall ? 57.0f : 51.0f;
+    CGFloat clockY = tall ? 63.0f : 57.0f;
     CGFloat clockH = tall ? 88.0f : 78.0f;
 
     NSString *d0 = (self.h0Label.text.length > 0) ? self.h0Label.text : @"0";
@@ -2576,13 +2655,13 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.lockContainer.frame = bounds;
     }
 
-    // 1. Header (Top-edge Padlock + Date + Tight iOS 18 Semibold Clock)
+    // 1. Header (Top-edge Padlock + Date + Vertically Centered iOS 18 Clock)
     CGFloat headerY = tall ? 4.0f : 3.0f;
-    CGFloat headerH = tall ? 146.0f : 129.0f;
+    CGFloat headerH = tall ? 152.0f : 135.0f;
     self.clockHeaderView.frame = CGRectMake(0.0f, headerY, w, headerH);
 
-    // 2. Widgets Row (Clean gap below bold clock digits, 52pt circular widgets!)
-    CGFloat widgetsY = headerY + headerH + (tall ? 8.0f : 6.0f);
+    // 2. Widgets Row (Clock sits dead-center between Date & Widgets, 52pt circles!)
+    CGFloat widgetsY = tall ? 158.0f : 138.0f;
     CGFloat widgetsH = 52.0f;
     self.widgetsRowView.frame = CGRectMake(0.0f, widgetsY, w, widgetsH);
 
