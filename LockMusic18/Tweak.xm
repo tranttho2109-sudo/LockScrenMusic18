@@ -1228,11 +1228,22 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @interface LM18ClockHeaderView : UIView
 @property (nonatomic, strong) UIImageView *padlockView;
 @property (nonatomic, strong) UILabel *dateLabel;
-@property (nonatomic, strong) UILabel *timeLabel;
+@property (nonatomic, strong) UILabel *hourLabel;
+@property (nonatomic, strong) UILabel *minuteLabel;
+@property (nonatomic, strong) UIView *colonTopDot;
+@property (nonatomic, strong) UIView *colonBotDot;
 - (void)updateClockAndDate;
 @end
 
 @implementation LM18ClockHeaderView
+
+- (UIFont *)clockDigitFontForSize:(CGFloat)size {
+    // AvenirNext-Bold (built into iOS 6): big, bold & modern matching iOS 18 SF Pro Bold!
+    UIFont *f = [UIFont fontWithName:@"AvenirNext-Bold" size:size];
+    if (!f) f = [UIFont fontWithName:@"AvenirNext-DemiBold" size:size];
+    if (!f) f = [UIFont boldSystemFontOfSize:size];
+    return f;
+}
 
 - (id)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -1245,7 +1256,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         [self addSubview:self.padlockView];
 
         // Native UILabel shadowColor/shadowOffset = zero GPU offscreen pass!
-        UIColor *textShadow = [UIColor colorWithWhite:0.0f alpha:0.26f];
+        UIColor *textShadow = [UIColor colorWithWhite:0.0f alpha:0.24f];
 
         self.dateLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         self.dateLabel.backgroundColor = [UIColor clearColor];
@@ -1253,46 +1264,96 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.dateLabel.shadowColor = textShadow;
         self.dateLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
         self.dateLabel.textAlignment = NSTextAlignmentCenter;
-        self.dateLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:14.5f];
-        if (!self.dateLabel.font) self.dateLabel.font = [UIFont boldSystemFontOfSize:14.5f];
+        self.dateLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:15.5f];
+        if (!self.dateLabel.font) self.dateLabel.font = [UIFont boldSystemFontOfSize:15.5f];
         [self addSubview:self.dateLabel];
 
-        self.timeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        self.timeLabel.backgroundColor = [UIColor clearColor];
-        self.timeLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.97f];
-        self.timeLabel.shadowColor = textShadow;
-        self.timeLabel.shadowOffset = CGSizeMake(0.0f, 1.5f);
-        self.timeLabel.textAlignment = NSTextAlignmentCenter;
-        self.timeLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:68.0f];
-        if (!self.timeLabel.font) self.timeLabel.font = [UIFont boldSystemFontOfSize:68.0f];
-        [self addSubview:self.timeLabel];
+        UIFont *initClockFont = [self clockDigitFontForSize:78.0f];
+
+        self.hourLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.hourLabel.backgroundColor = [UIColor clearColor];
+        self.hourLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.97f];
+        self.hourLabel.shadowColor = textShadow;
+        self.hourLabel.shadowOffset = CGSizeMake(0.0f, 1.2f);
+        self.hourLabel.textAlignment = NSTextAlignmentRight;
+        self.hourLabel.font = initClockFont;
+        [self addSubview:self.hourLabel];
+
+        self.minuteLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.minuteLabel.backgroundColor = [UIColor clearColor];
+        self.minuteLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.97f];
+        self.minuteLabel.shadowColor = textShadow;
+        self.minuteLabel.shadowOffset = CGSizeMake(0.0f, 1.2f);
+        self.minuteLabel.textAlignment = NSTextAlignmentLeft;
+        self.minuteLabel.font = initClockFont;
+        [self addSubview:self.minuteLabel];
+
+        // Crisp circular iOS 18 colon dots (replaces blocky square Helvetica colon)
+        self.colonTopDot = [[UIView alloc] initWithFrame:CGRectZero];
+        self.colonTopDot.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.96f];
+        [self addSubview:self.colonTopDot];
+
+        self.colonBotDot = [[UIView alloc] initWithFrame:CGRectZero];
+        self.colonBotDot.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.96f];
+        [self addSubview:self.colonBotDot];
 
         [self updateClockAndDate];
     }
     return self;
 }
 
+- (void)layoutClockDigits {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w < 60.0f) return;
+    BOOL tall = (h >= 124.0f);
+
+    CGFloat fontSize = tall ? 84.0f : 78.0f;
+    UIFont *tf = [self clockDigitFontForSize:fontSize];
+    self.hourLabel.font = tf;
+    self.minuteLabel.font = tf;
+
+    CGFloat clockY = tall ? 43.0f : 40.0f;
+    CGFloat clockH = tall ? 88.0f : 78.0f;
+    NSString *hStr = (self.hourLabel.text.length > 0) ? self.hourLabel.text : @"00";
+    NSString *mStr = (self.minuteLabel.text.length > 0) ? self.minuteLabel.text : @"00";
+    CGSize hSz = [hStr sizeWithFont:tf];
+    CGSize mSz = [mStr sizeWithFont:tf];
+
+    CGFloat colonBoxW = tall ? 20.0f : 18.0f;
+    CGFloat totalW = hSz.width + colonBoxW + mSz.width;
+    CGFloat startX = floorf((float)((w - totalW) * 0.5f));
+
+    self.hourLabel.frame = CGRectMake(startX, clockY, ceilf((float)hSz.width), clockH);
+    CGFloat colonCenterX = startX + hSz.width + colonBoxW * 0.5f;
+    self.minuteLabel.frame = CGRectMake(startX + hSz.width + colonBoxW, clockY, ceilf((float)mSz.width), clockH);
+
+    CGFloat dotD = tall ? 9.4f : 8.6f;
+    CGFloat midY = clockY + clockH * 0.5f - 2.0f;
+    CGFloat dotOffset = tall ? 13.0f : 12.0f;
+    self.colonTopDot.frame = CGRectMake(colonCenterX - dotD * 0.5f, midY - dotOffset - dotD * 0.5f, dotD, dotD);
+    self.colonTopDot.layer.cornerRadius = dotD * 0.5f;
+    self.colonBotDot.frame = CGRectMake(colonCenterX - dotD * 0.5f, midY + dotOffset - dotD * 0.5f, dotD, dotD);
+    self.colonBotDot.layer.cornerRadius = dotD * 0.5f;
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
-    CGFloat h = self.bounds.size.height;
-    BOOL tall = (h >= 116.0f);
-
     self.padlockView.frame = CGRectMake((w - 18.0f) * 0.5f, 0.0f, 18.0f, 17.0f);
-    self.dateLabel.frame = CGRectMake(12.0f, 22.0f, w - 24.0f, 19.0f);
-
-    CGFloat fontSize = tall ? 74.0f : 66.0f;
-    UIFont *tf = [UIFont fontWithName:@"HelveticaNeue-Bold" size:fontSize];
-    if (!tf) tf = [UIFont boldSystemFontOfSize:fontSize];
-    self.timeLabel.font = tf;
-    self.timeLabel.frame = CGRectMake(8.0f, 40.0f, w - 16.0f, tall ? 76.0f : 66.0f);
+    self.dateLabel.frame = CGRectMake(12.0f, 23.0f, w - 24.0f, 19.0f);
+    [self layoutClockDigits];
 }
 
 - (void)updateClockAndDate {
     NSDate *now = [NSDate date];
-    NSDateFormatter *tf = [[NSDateFormatter alloc] init];
-    [tf setDateFormat:@"HH:mm"];
-    self.timeLabel.text = [tf stringFromDate:now];
+    NSDateFormatter *hf = [[NSDateFormatter alloc] init];
+    [hf setDateFormat:@"HH"];
+    NSDateFormatter *mf = [[NSDateFormatter alloc] init];
+    [mf setDateFormat:@"mm"];
+    self.hourLabel.text = [hf stringFromDate:now];
+    self.minuteLabel.text = [mf stringFromDate:now];
+    [self layoutClockDigits];
 
     if (LM18IsVietnamese()) {
         NSCalendar *cal = [NSCalendar currentCalendar];
@@ -2475,9 +2536,9 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
         self.lockContainer.frame = bounds;
     }
 
-    // 1. Header (Padlock + Date + Bold iOS 18 Clock)
-    CGFloat headerY = tall ? 30.0f : 24.0f;
-    CGFloat headerH = tall ? 118.0f : 106.0f;
+    // 1. Header (Higher Padlock + Bold Date + Big Bold iOS 18 Clock)
+    CGFloat headerY = tall ? 18.0f : 14.0f;
+    CGFloat headerH = tall ? 132.0f : 118.0f;
     self.clockHeaderView.frame = CGRectMake(0.0f, headerY, w, headerH);
 
     // 2. Widgets Row (Clean 8pt gap below clock digits!)
