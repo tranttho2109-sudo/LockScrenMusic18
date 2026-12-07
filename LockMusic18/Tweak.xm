@@ -2451,6 +2451,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (BOOL)isPasscodeView:(UIView *)view;
 - (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame;
 - (void)reloadThemePreferences;
+- (void)syncClockAndWidgetsNow;
 @end
 
 static void LM18DarwinPrefsChangedCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
@@ -2526,6 +2527,16 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     LM18ReloadUserPreferences();
     [self.clockHeaderView applyThemeColors];
     [self.widgetsRowView refreshWidgets];
+}
+
+- (void)syncClockAndWidgetsNow {
+    [self.clockHeaderView updateClockAndDate];
+    static CFAbsoluteTime lastWidSync = 0.0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - lastWidSync >= 2.0) {
+        lastWidSync = now;
+        [self.widgetsRowView refreshWidgets];
+    }
 }
 
 - (BOOL)isUnlockSuppressed {
@@ -3603,7 +3614,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
 - (void)startClockTimer {
     if (!self.clockTimer && self.isScreenAwake) {
-        self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:5.0
+        self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
                                                            target:self
                                                          selector:@selector(onClockTick)
                                                          userInfo:nil
@@ -3622,7 +3633,12 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
         return;
     }
     [self.clockHeaderView updateClockAndDate];
-    [self.widgetsRowView refreshWidgets];
+    static int widTickCount = 0;
+    widTickCount++;
+    if (widTickCount >= 5) {
+        widTickCount = 0;
+        [self.widgetsRowView refreshWidgets];
+    }
 }
 
 - (void)updateProgressTimerRunning:(BOOL)running {
@@ -4057,6 +4073,16 @@ static BOOL gLM18StatusBarLastChg = NO;
     %orig(YES);
 }
 
+- (void)updateClock {
+    %orig;
+    [[LM18LockController sharedController] syncClockAndWidgetsNow];
+}
+
+- (void)update {
+    %orig;
+    [[LM18LockController sharedController] syncClockAndWidgetsNow];
+}
+
 %end
 
 %hook UIStatusBarBatteryItemView
@@ -4118,6 +4144,16 @@ static BOOL gLM18StatusBarLastChg = NO;
 
 - (void)setHidden:(BOOL)hidden {
     %orig(YES);
+}
+
+- (void)updateClock {
+    %orig;
+    [[LM18LockController sharedController] syncClockAndWidgetsNow];
+}
+
+- (void)update {
+    %orig;
+    [[LM18LockController sharedController] syncClockAndWidgetsNow];
 }
 
 %end
@@ -4698,11 +4734,25 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
     }
 }
 
+- (void)_undimScreen {
+    %orig;
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    if ([ctrl isUnlockSuppressed]) return;
+    if ([self respondsToSelector:@selector(isLocked)] && ![self isLocked]) return;
+    [ctrl syncClockAndWidgetsNow];
+    SBAwayView *av = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
+    if (av) {
+        [ctrl attachToAwayView:av];
+    }
+    [ctrl handleScreenWake];
+}
+
 - (void)undimScreen {
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     if ([ctrl isUnlockSuppressed]) return;
     if ([self respondsToSelector:@selector(isLocked)] && ![self isLocked]) return;
+    [ctrl syncClockAndWidgetsNow];
     SBAwayView *av = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
     if (av) {
         [ctrl attachToAwayView:av];
