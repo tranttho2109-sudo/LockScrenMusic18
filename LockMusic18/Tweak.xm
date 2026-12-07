@@ -2429,6 +2429,8 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, assign) BOOL inBulletinOrigLayout;
 @property (nonatomic, assign) BOOL isEnforcingBulletinLayout;
 @property (nonatomic, assign) BOOL userHasScrolledNotifs;
+@property (nonatomic, assign) BOOL isNotifScrollRasterized;
+@property (nonatomic, strong) NSTimer *notifScrollIdleTimer;
 @property (nonatomic, strong) UIButton *flashlightButton;
 @property (nonatomic, strong) UIButton *cameraButton;
 @property (nonatomic, strong) UIView *homeBarPill;
@@ -2484,6 +2486,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)clearAllNotifications;
 - (UIView *)bulletinListViewInAwayView:(SBAwayView *)awayView;
 - (void)enforceBulletinTableLayoutInView:(UIView *)bv;
+- (void)setNotifScrollPerformanceMode:(BOOL)active;
 @end
 
 static __weak SBAwayBulletinListController *gLM18BulletinListController = nil;
@@ -2782,6 +2785,11 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
         return;
     }
     [self observeBulletinTable:tv];
+    // iOS 6 disables UITableView scrolling when only 1 notification is present —
+    // force scrolling ON so even the 1st notification can be swiped up smoothly!
+    if (!tv.scrollEnabled) tv.scrollEnabled = YES;
+    if (!tv.alwaysBounceVertical) tv.alwaysBounceVertical = YES;
+    if (!tv.bounces) tv.bounces = YES;
 
     // 2. Collapse stock iOS 6 spacer tableHeaderView / tableFooterView height to 0pt
     //    so Row 0 never sits ~320pt below "Trung tâm thông báo"!
@@ -2829,7 +2837,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
     CGFloat restOffsetY = row0Y - desiredLocalTop;
     CGFloat targetInsetTop = MAX(0.0f, -restOffsetY);
-    CGFloat targetInsetBot = 180.0f;
+    CGFloat targetInsetBot = 240.0f;
 
     BOOL isUserScrolling = (tv.isTracking || tv.isDragging || tv.isDecelerating);
     BOOL shouldHoldAtRest = (!self.userHasScrolledNotifs || self.notifScrollOffset <= 8.0f);
@@ -2889,6 +2897,63 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     }
 }
 
+- (void)setNotifScrollPerformanceMode:(BOOL)active {
+    if (active) {
+        if (!self.isNotifScrollRasterized) {
+            self.isNotifScrollRasterized = YES;
+            // Pause 6-bar waveform animation & rasterize heavy glass/shadow layers into flat GPU sprites
+            // for silky 60fps scrolling on iPhone 4S PowerVR SGX543!
+            [self.cardView.waveformView setAnimating:NO];
+            CGFloat sc = [UIScreen mainScreen].scale;
+            if (self.cardView) {
+                self.cardView.layer.rasterizationScale = sc;
+                self.cardView.layer.shouldRasterize = YES;
+            }
+            if (self.clockHeaderView) {
+                self.clockHeaderView.layer.rasterizationScale = sc;
+                self.clockHeaderView.layer.shouldRasterize = YES;
+            }
+            if (self.widgetsRowView) {
+                self.widgetsRowView.layer.rasterizationScale = sc;
+                self.widgetsRowView.layer.shouldRasterize = YES;
+            }
+        }
+        [self.notifScrollIdleTimer invalidate];
+        self.notifScrollIdleTimer = [NSTimer scheduledTimerWithTimeInterval:0.22
+                                                                     target:self
+                                                                   selector:@selector(onNotifScrollIdleTimerFired)
+                                                                   userInfo:nil
+                                                                    repeats:NO];
+    } else {
+        [self.notifScrollIdleTimer invalidate];
+        self.notifScrollIdleTimer = nil;
+        if (self.isNotifScrollRasterized) {
+            self.isNotifScrollRasterized = NO;
+            if (self.cardView) self.cardView.layer.shouldRasterize = NO;
+            if (self.clockHeaderView) self.clockHeaderView.layer.shouldRasterize = NO;
+            if (self.widgetsRowView) self.widgetsRowView.layer.shouldRasterize = NO;
+            if (self.cardVisible && self.isScreenAwake && self.cardView && self.cardView.isPlaying &&
+                !self.cardView.hidden && self.cardView.alpha > 0.15f && !self.isExpanded) {
+                [self.cardView.waveformView setAnimating:YES];
+            }
+        }
+    }
+}
+
+- (void)onNotifScrollIdleTimerFired {
+    self.notifScrollIdleTimer = nil;
+    UITableView *tv = self.observedBulletinTable;
+    if (tv && (tv.isTracking || tv.isDragging || tv.isDecelerating)) {
+        self.notifScrollIdleTimer = [NSTimer scheduledTimerWithTimeInterval:0.20
+                                                                     target:self
+                                                                   selector:@selector(onNotifScrollIdleTimerFired)
+                                                                   userInfo:nil
+                                                                    repeats:NO];
+        return;
+    }
+    [self setNotifScrollPerformanceMode:NO];
+}
+
 - (void)applyNotificationScrollOffset:(CGFloat)scrollDelta {
     if (!self.lockContainer || self.isExpanded || self.passcodeActive || self.isCurtainUnlocking) return;
     if (!CGAffineTransformIsIdentity(self.lockContainer.transform)) return;
@@ -2896,6 +2961,9 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     CGFloat dy = MAX(0.0f, MIN(420.0f, scrollDelta));
     self.notifScrollOffset = dy;
     CGAffineTransform shift = (dy > 0.5f) ? CGAffineTransformMakeTranslation(0.0f, -dy) : CGAffineTransformIdentity;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
 
     self.clockHeaderView.transform = shift;
     self.clockHeaderView.alpha = (dy <= 10.0f) ? 1.0f : MAX(0.0f, MIN(1.0f, 1.0f - (dy - 10.0f) / 95.0f));
@@ -2917,11 +2985,14 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
         self.notifHeaderBar.alpha = hdrAlpha;
         self.notifHeaderBar.userInteractionEnabled = (hdrAlpha > 0.25f);
     }
+
+    [CATransaction commit];
 }
 
 - (void)resetNotificationScrollAnimated:(BOOL)animated {
     self.notifScrollOffset = 0.0f;
     self.userHasScrolledNotifs = NO;
+    [self setNotifScrollPerformanceMode:NO];
     void (^applyReset)(void) = ^{
         self.clockHeaderView.transform = CGAffineTransformIdentity;
         self.clockHeaderView.alpha = 1.0f;
@@ -2956,8 +3027,9 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
         if (self.inBulletinOrigLayout || self.isEnforcingBulletinLayout) return;
         UITableView *tv = (UITableView *)object;
         BOOL isUserTouching = (tv.isTracking || tv.isDragging);
-        if (isUserTouching) {
-            self.userHasScrolledNotifs = YES;
+        if (isUserTouching || tv.isDecelerating) {
+            if (isUserTouching) self.userHasScrolledNotifs = YES;
+            [self setNotifScrollPerformanceMode:YES];
         }
         // Ignore programmatic iOS 6 auto-scrolls (e.g. scrollToRowAtIndexPath: when music starts
         // or a new bulletin arrives) so Clock/Widgets/Music Card never jump off-screen on their own!
@@ -4453,6 +4525,7 @@ static UIImage *LM18ClearXIconImage(void) {
     self.isScreenAwake = NO;
     [self stopClockTimer];
     [self updateProgressTimerRunning:NO];
+    [self setNotifScrollPerformanceMode:NO];
     [self.cardView.waveformView setAnimating:NO];
     [self.cardView hideVolumeBarAnimated:NO];
     [self resetStatusBarTransformAnimated:NO];
@@ -5425,6 +5498,9 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
         tv.separatorStyle = UITableViewCellSeparatorStyleNone;
         tv.separatorColor = [UIColor clearColor];
         tv.showsVerticalScrollIndicator = NO;
+        tv.scrollEnabled = YES;
+        tv.alwaysBounceVertical = YES;
+        tv.bounces = YES;
         if (tv.backgroundView) {
             tv.backgroundView.hidden = YES;
             tv.backgroundView.alpha = 0.0f;
@@ -5597,8 +5673,11 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
     self.opaque = NO;
     if (!ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
         self.clipsToBounds = YES;
-        LM18CleanBulletinListHierarchy(self, 0);
-        [ctrl enforceBulletinTableLayoutInView:self];
+        // Skip expensive recursive hierarchy walks while user is actively scrolling at 60fps!
+        if (!ctrl.isNotifScrollRasterized) {
+            LM18CleanBulletinListHierarchy(self, 0);
+            [ctrl enforceBulletinTableLayoutInView:self];
+        }
     }
 }
 
@@ -5652,14 +5731,10 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
     gLM18BulletinListController = self;
-    [LM18LockController sharedController].userHasScrolledNotifs = YES;
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    ctrl.userHasScrolledNotifs = YES;
+    [ctrl setNotifScrollPerformanceMode:YES];
     %orig;
-    if (scrollView) {
-        LM18CleanBulletinListHierarchy(scrollView, 0);
-        if (scrollView.superview) {
-            LM18CleanBulletinListHierarchy(scrollView.superview, 0);
-        }
-    }
 }
 
 %end
