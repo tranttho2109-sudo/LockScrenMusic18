@@ -2425,6 +2425,9 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, strong) UIButton *notifClearButton;
 @property (nonatomic, strong) UITableView *observedBulletinTable;
 @property (nonatomic, assign) CGFloat notifScrollOffset;
+@property (nonatomic, assign) CGFloat bulletinRestOffsetY;
+@property (nonatomic, assign) BOOL inBulletinOrigLayout;
+@property (nonatomic, assign) BOOL isEnforcingBulletinLayout;
 @property (nonatomic, strong) UIButton *flashlightButton;
 @property (nonatomic, strong) UIButton *cameraButton;
 @property (nonatomic, strong) UIView *homeBarPill;
@@ -2478,6 +2481,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)openNotificationForCell:(UIView *)cell;
 - (void)deleteNotificationForCell:(UIView *)cell;
 - (void)clearAllNotifications;
+- (void)enforceBulletinTableLayoutInView:(UIView *)bv;
 @end
 
 static __weak SBAwayBulletinListController *gLM18BulletinListController = nil;
@@ -2670,10 +2674,32 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     return nil;
 }
 
+- (UIView *)findFloatingAlertViewInView:(UIView *)root excludingTable:(UITableView *)tv depth:(int)depth {
+    if (!root || depth > 3) return nil;
+    if (tv && (root == tv || [root isDescendantOfView:tv])) return nil;
+    NSString *cls = NSStringFromClass([root class]);
+    if (cls && ([cls rangeOfString:@"Floating" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [cls rangeOfString:@"FirstAlert" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+        return root;
+    }
+    if (depth > 0 && [root isKindOfClass:[UITableViewCell class]]) {
+        return root;
+    }
+    for (UIView *sub in root.subviews) {
+        UIView *found = [self findFloatingAlertViewInView:sub excludingTable:tv depth:(depth + 1)];
+        if (found) return found;
+    }
+    return nil;
+}
+
 - (BOOL)hasVisibleNotificationsInAwayView:(SBAwayView *)awayView {
     UIView *bv = [self bulletinListViewInAwayView:awayView];
     if (!bv || bv.hidden || bv.superview == nil) return NO;
     UITableView *tv = [self findTableViewInView:bv depth:0];
+    UIView *floating = [self findFloatingAlertViewInView:bv excludingTable:tv depth:0];
+    if (floating && !floating.hidden && floating.bounds.size.height > 10.0f) {
+        return YES;
+    }
     if (tv) {
         NSInteger totalRows = 0;
         NSInteger sections = [tv numberOfSections];
@@ -2692,19 +2718,112 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     CGFloat widgetsBottom = tall ? 210.0f : 190.0f;
     if (self.cardVisible && !self.isExpanded && ![self isUnlockSuppressed]) {
         CGFloat cardH = 142.0f;
-        return floorf((float)(widgetsBottom + 6.0f + cardH + 34.0f));
+        return floorf((float)(widgetsBottom + 4.0f + cardH + 28.0f));
     }
-    return floorf((float)(widgetsBottom + 36.0f));
+    return floorf((float)(widgetsBottom + 32.0f));
 }
 
 - (CGRect)bulletinZoneRectForBounds:(CGRect)bounds {
     CGFloat w = bounds.size.width;
     CGFloat h = bounds.size.height;
-    CGFloat bottomButtonsTop = h - 78.0f;
-    // Full scrollable iOS 18 notification viewport from below Status Bar to above Flashlight/Camera!
+    CGFloat bottomButtonsTop = h - 74.0f;
+    // Full scrollable iOS 18 notification viewport from below Status Bar to right above Flashlight/Camera!
     CGFloat topY = 22.0f;
-    CGFloat availH = MAX(140.0f, bottomButtonsTop - 6.0f - topY);
+    CGFloat availH = MAX(140.0f, bottomButtonsTop - 2.0f - topY);
     return CGRectMake(0.0f, topY, w, floorf((float)availH));
+}
+
+- (void)enforceBulletinTableLayoutInView:(UIView *)bv {
+    if (!bv || !self.awayView || self.isExpanded || self.passcodeActive || [self isUnlockSuppressed]) return;
+    if (self.isEnforcingBulletinLayout || !CGAffineTransformIsIdentity(bv.transform)) return;
+    self.isEnforcingBulletinLayout = YES;
+
+    CGRect bounds = self.awayView.bounds;
+    if (bounds.size.width < 100.0f || bounds.size.height < 100.0f) {
+        bounds = [UIScreen mainScreen].bounds;
+    }
+    CGRect targetBV = [self bulletinZoneRectForBounds:bounds];
+    CGFloat restTopY = [self notificationRestTopYForBounds:bounds];
+    CGFloat desiredLocalTop = MAX(0.0f, restTopY - targetBV.origin.y);
+
+    UITableView *tv = [self findTableViewInView:bv depth:0];
+
+    // 1. If iOS 6 placed the 1st notification in a floating view outside UITableView,
+    //    position it cleanly below "Trung tâm thông báo" instead of over the Clock!
+    UIView *floating = [self findFloatingAlertViewInView:bv excludingTable:tv depth:0];
+    if (floating && !floating.hidden && CGAffineTransformIsIdentity(floating.transform)) {
+        CGRect ff = floating.frame;
+        if (ff.size.height > 10.0f) {
+            CGFloat targetY = desiredLocalTop;
+            if (fabsf((float)(ff.origin.y - targetY)) > 1.0f || fabsf((float)(ff.size.width - targetBV.size.width)) > 1.0f) {
+                ff.origin.x = 0.0f;
+                ff.origin.y = targetY;
+                ff.size.width = targetBV.size.width;
+                floating.frame = ff;
+            }
+        }
+    }
+
+    if (!tv) {
+        self.isEnforcingBulletinLayout = NO;
+        return;
+    }
+    [self observeBulletinTable:tv];
+
+    // 2. Collapse stock iOS 6 spacer tableHeaderView / tableFooterView height to 0pt
+    //    so Row 0 never sits ~320pt below "Trung tâm thông báo"!
+    if (tv.tableHeaderView) {
+        UIView *hdr = tv.tableHeaderView;
+        hdr.hidden = YES;
+        hdr.alpha = 0.0f;
+        if (hdr.frame.size.height > 0.5f) {
+            CGRect hf = hdr.frame;
+            hf.size.height = 0.0f;
+            hdr.frame = hf;
+            tv.tableHeaderView = hdr;
+        }
+    }
+    if (tv.tableFooterView) {
+        UIView *ftr = tv.tableFooterView;
+        ftr.hidden = YES;
+        ftr.alpha = 0.0f;
+        if (ftr.frame.size.height > 0.5f) {
+            CGRect ff = ftr.frame;
+            ff.size.height = 0.0f;
+            ftr.frame = ff;
+            tv.tableFooterView = ftr;
+        }
+    }
+    tv.sectionHeaderHeight = 0.0f;
+    tv.sectionFooterHeight = 0.0f;
+
+    // 3. Measure actual Row 0 Y inside UITableView so Row 0 lands dead-on at restTopY (ZERO gap!)
+    CGFloat row0Y = 0.0f;
+    if ([tv numberOfSections] > 0 && [tv numberOfRowsInSection:0] > 0) {
+        CGRect r0 = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+        if (isfinite(r0.origin.y) && r0.origin.y > 0.0f) {
+            row0Y = r0.origin.y;
+        }
+    }
+
+    CGFloat restOffsetY = row0Y - desiredLocalTop;
+    CGFloat targetInsetTop = MAX(0.0f, -restOffsetY);
+    CGFloat targetInsetBot = 180.0f;
+    self.bulletinRestOffsetY = restOffsetY;
+
+    BOOL isUserScrolling = (tv.isTracking || tv.isDragging || tv.isDecelerating);
+    BOOL insetChanged = (fabsf((float)(tv.contentInset.top - targetInsetTop)) > 1.0f ||
+                         fabsf((float)(tv.contentInset.bottom - targetInsetBot)) > 1.0f);
+    BOOL wasNearRest = (self.notifScrollOffset <= 8.0f);
+
+    if (insetChanged) {
+        tv.contentInset = UIEdgeInsetsMake(targetInsetTop, 0.0f, targetInsetBot, 0.0f);
+    }
+    if (!isUserScrolling && wasNearRest && fabsf((float)(tv.contentOffset.y - restOffsetY)) > 1.5f) {
+        tv.contentOffset = CGPointMake(0.0f, restOffsetY);
+    }
+
+    self.isEnforcingBulletinLayout = NO;
 }
 
 - (void)detachBulletinTableObserver {
@@ -2784,17 +2903,18 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
         applyReset();
     }
     if (self.observedBulletinTable) {
-        UIEdgeInsets ins = self.observedBulletinTable.contentInset;
-        if (fabsf((float)(self.observedBulletinTable.contentOffset.y + ins.top)) > 1.0f) {
-            [self.observedBulletinTable setContentOffset:CGPointMake(0.0f, -ins.top) animated:animated];
+        CGFloat targetY = self.bulletinRestOffsetY;
+        if (fabsf((float)(self.observedBulletinTable.contentOffset.y - targetY)) > 1.0f) {
+            [self.observedBulletinTable setContentOffset:CGPointMake(0.0f, targetY) animated:animated];
         }
     }
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     if (object == self.observedBulletinTable && [keyPath isEqualToString:@"contentOffset"]) {
+        if (self.inBulletinOrigLayout || self.isEnforcingBulletinLayout) return;
         UITableView *tv = (UITableView *)object;
-        CGFloat dy = MAX(0.0f, tv.contentOffset.y + tv.contentInset.top);
+        CGFloat dy = MAX(0.0f, tv.contentOffset.y - self.bulletinRestOffsetY);
         [self applyNotificationScrollOffset:dy];
     }
 }
@@ -3057,7 +3177,7 @@ static UIImage *LM18ClearXIconImage(void) {
     CGFloat lowCardY = floorf((float)(btnY - 14.0f - cardH));
     CGFloat cardY = lowCardY;
     if (hasNotifs && !expanded) {
-        cardY = floorf((float)(widgetsY + widgetsH + 6.0f));
+        cardY = floorf((float)(widgetsY + widgetsH + 4.0f));
     }
     return CGRectMake(cardX, cardY, cardW, cardH);
 }
@@ -3246,9 +3366,9 @@ static UIImage *LM18ClearXIconImage(void) {
     if (self.notifHeaderBar) {
         self.notifHeaderBar.hidden = (!hasNotifs || self.isExpanded || self.passcodeActive);
         if (CGAffineTransformIsIdentity(self.notifHeaderBar.transform)) {
-            self.notifHeaderBar.frame = CGRectMake(0.0f, restTopY - 30.0f, w, 28.0f);
-            self.notifHeaderLabel.frame = CGRectMake(14.0f, 2.0f, w - 62.0f, 24.0f);
-            self.notifClearButton.frame = CGRectMake(w - 14.0f - 26.0f, 1.0f, 26.0f, 26.0f);
+            self.notifHeaderBar.frame = CGRectMake(0.0f, restTopY - 27.0f, w, 26.0f);
+            self.notifHeaderLabel.frame = CGRectMake(14.0f, 1.0f, w - 62.0f, 24.0f);
+            self.notifClearButton.frame = CGRectMake(w - 14.0f - 26.0f, 0.0f, 26.0f, 26.0f);
         }
     }
     if (bv && hasNotifs && !self.isExpanded && !self.passcodeActive && ![self isUnlockSuppressed] &&
@@ -3259,20 +3379,7 @@ static UIImage *LM18ClearXIconImage(void) {
             bv.frame = targetBV;
         }
         bv.clipsToBounds = YES;
-        UITableView *tv = [self findTableViewInView:bv depth:0];
-        if (tv) {
-            [self observeBulletinTable:tv];
-            CGFloat targetInsetTop = MAX(0.0f, restTopY - targetBV.origin.y);
-            CGFloat targetInsetBot = 160.0f;
-            if (fabsf((float)(tv.contentInset.top - targetInsetTop)) > 1.0f ||
-                fabsf((float)(tv.contentInset.bottom - targetInsetBot)) > 1.0f) {
-                BOOL wasAtTop = (tv.contentOffset.y + tv.contentInset.top <= 8.0f);
-                tv.contentInset = UIEdgeInsetsMake(targetInsetTop, 0.0f, targetInsetBot, 0.0f);
-                if (wasAtTop) {
-                    tv.contentOffset = CGPointMake(0.0f, -targetInsetTop);
-                }
-            }
-        }
+        [self enforceBulletinTableLayoutInView:bv];
     } else if (!hasNotifs && self.notifScrollOffset > 0.5f) {
         [self resetNotificationScrollAnimated:YES];
     }
@@ -4089,22 +4196,26 @@ static UIImage *LM18ClearXIconImage(void) {
 
 - (id)listItemForCell:(UIView *)cell {
     SBAwayBulletinListController *blc = gLM18BulletinListController;
-    if (!blc || !cell || ![cell isKindOfClass:[UITableViewCell class]]) return nil;
-    UITableView *tv = [self tableViewContainingCell:cell];
-    if (!tv) return nil;
-    NSIndexPath *ip = [tv indexPathForCell:(UITableViewCell *)cell];
-    if (!ip) return nil;
+    if (!blc || !cell) return nil;
+    NSArray *arr = nil;
     @try {
         id items = [blc valueForKey:@"_listItems"];
-        if ([items isKindOfClass:[NSArray class]]) {
-            NSArray *arr = (NSArray *)items;
-            if (ip.row >= 0 && ip.row < (NSInteger)arr.count) {
+        if ([items isKindOfClass:[NSArray class]]) arr = (NSArray *)items;
+    } @catch (NSException *e) {
+    }
+    if (!arr || arr.count == 0) return nil;
+
+    if ([cell isKindOfClass:[UITableViewCell class]]) {
+        UITableView *tv = [self tableViewContainingCell:cell];
+        if (tv) {
+            NSIndexPath *ip = [tv indexPathForCell:(UITableViewCell *)cell];
+            if (ip && ip.row >= 0 && ip.row < (NSInteger)arr.count) {
                 return [arr objectAtIndex:(NSUInteger)ip.row];
             }
         }
-    } @catch (NSException *e) {
     }
-    return nil;
+    // Fallback for single floating 1st notification cell (SBAwayBulletinFloatingCell)
+    return [arr objectAtIndex:0];
 }
 
 - (void)removeBulletinsOfListItem:(id)item {
@@ -4871,12 +4982,13 @@ static void LM18ClampLabelsInsideWidth(UIView *root, CGFloat maxRightX, int dept
 }
 
 - (void)applyHorizontalSlide:(CGFloat)dx toCell:(UIView *)c {
-    UIView *card = [c viewWithTag:180901];
     UIView *delPill = [c viewWithTag:180902];
     CGAffineTransform tf = (fabsf((float)dx) > 0.5f) ? CGAffineTransformMakeTranslation(dx, 0.0f) : CGAffineTransformIdentity;
-    if (card) card.transform = tf;
-    if ([c isKindOfClass:[UITableViewCell class]]) {
-        ((UITableViewCell *)c).contentView.transform = tf;
+    // Slide EVERY subview of the cell (card, contentView, timestamp "bây giờ", accessories)
+    // as one solid unit so nothing ever overlaps the red "Xóa" pill!
+    for (UIView *sub in c.subviews) {
+        if (sub == delPill || sub.tag == 180902) continue;
+        sub.transform = tf;
     }
     if (delPill) {
         CGFloat reveal = MAX(0.0f, MIN(1.0f, (-dx - 16.0f) / 68.0f));
@@ -5057,6 +5169,7 @@ static void LM18StyleNotificationCell(UIView *cell) {
     }
     for (UIView *sub in cell.subviews) {
         if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub == tc.contentView || sub.hidden) continue;
+        if (!CGAffineTransformIsIdentity(sub.transform)) continue;
         if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
         CGRect sf = sub.frame;
         if (sf.origin.x + sf.size.width > (w - 16.0f) + 0.5f) {
@@ -5112,18 +5225,50 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
             tv.backgroundView.backgroundColor = [UIColor clearColor];
         }
         if (tv.tableHeaderView) {
-            tv.tableHeaderView.hidden = YES;
-            tv.tableHeaderView.alpha = 0.0f;
-            tv.tableHeaderView.backgroundColor = [UIColor clearColor];
+            UIView *hdr = tv.tableHeaderView;
+            hdr.hidden = YES;
+            hdr.alpha = 0.0f;
+            hdr.backgroundColor = [UIColor clearColor];
+            if (hdr.frame.size.height > 0.5f) {
+                CGRect hf = hdr.frame;
+                hf.size.height = 0.0f;
+                hdr.frame = hf;
+                tv.tableHeaderView = hdr;
+            }
         }
         if (tv.tableFooterView) {
-            tv.tableFooterView.hidden = YES;
-            tv.tableFooterView.alpha = 0.0f;
-            tv.tableFooterView.backgroundColor = [UIColor clearColor];
+            UIView *ftr = tv.tableFooterView;
+            ftr.hidden = YES;
+            ftr.alpha = 0.0f;
+            ftr.backgroundColor = [UIColor clearColor];
+            if (ftr.frame.size.height > 0.5f) {
+                CGRect ff = ftr.frame;
+                ff.size.height = 0.0f;
+                ftr.frame = ff;
+                tv.tableFooterView = ftr;
+            }
         }
+        tv.sectionHeaderHeight = 0.0f;
+        tv.sectionFooterHeight = 0.0f;
     }
 
     CGFloat maxH = root.bounds.size.height;
+    UITableView *descTable = nil;
+    if (depth <= 1 && ![root isKindOfClass:[UITableView class]]) {
+        for (UIView *s in root.subviews) {
+            if ([s isKindOfClass:[UITableView class]]) {
+                descTable = (UITableView *)s;
+                break;
+            }
+            for (UIView *ss in s.subviews) {
+                if ([ss isKindOfClass:[UITableView class]]) {
+                    descTable = (UITableView *)ss;
+                    break;
+                }
+            }
+            if (descTable) break;
+        }
+    }
     for (UIView *sub in root.subviews) {
         if (sub.tag == 180901 || sub.tag == 180902) continue;
         NSString *sCls = NSStringFromClass([sub class]);
@@ -5145,8 +5290,9 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
             sub.alpha = 0.0f;
             continue;
         }
-        // Expand table container & UITableView to fill full scrollable SBAwayBulletinListView height!
-        if (depth <= 1 && maxH >= 140.0f && ![root isKindOfClass:[UITableView class]]) {
+        // Only expand the table container & UITableView itself to full scrollable height (not floating alert wrappers!)
+        if (depth <= 1 && maxH >= 140.0f && ![root isKindOfClass:[UITableView class]] &&
+            descTable && (sub == descTable || [descTable isDescendantOfView:sub])) {
             CGRect fullRect = root.bounds;
             if (!CGRectEqualToRect(sub.frame, fullRect)) {
                 sub.frame = fullRect;
@@ -5224,13 +5370,16 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 }
 
 - (void)layoutSubviews {
+    LM18LockController *ctrl = [LM18LockController sharedController];
+    ctrl.inBulletinOrigLayout = YES;
     %orig;
+    ctrl.inBulletinOrigLayout = NO;
     self.backgroundColor = [UIColor clearColor];
     self.opaque = NO;
-    LM18LockController *ctrl = [LM18LockController sharedController];
     if (!ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
         self.clipsToBounds = YES;
         LM18CleanBulletinListHierarchy(self, 0);
+        [ctrl enforceBulletinTableLayoutInView:self];
     }
 }
 
@@ -5251,8 +5400,8 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     gLM18BulletinListController = self;
     CGFloat origH = %orig;
-    // Plump iOS 18 notification pill height (~64pt row -> ~57pt frosted card!)
-    return MAX(64.0f, origH + 14.0f);
+    // Uniform plump iOS 18 notification pill height (~64-72pt row -> ~57-65pt frosted card!)
+    return MAX(64.0f, MIN(74.0f, origH + 14.0f));
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
