@@ -11,3 +11,6 @@ LockMusic18_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 LockMusic18_FRAMEWORKS = UIKit Foundation CoreGraphics CoreText QuartzCore Accelerate MediaPlayer AVFoundation AudioToolbox
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+SUBPROJECTS += LockMusic18Prefs
+include $(THEOS_MAKE_PATH)/aggregate.mk

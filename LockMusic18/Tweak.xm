@@ -637,16 +637,86 @@ static UIColor *LM18AverageColorFromImage(UIImage *image) {
 }
 
 // ============================================================================
-// Crisp Retina @2x CoreGraphics Vector Icons (Cached Once)
+// Live User Theme Preferences (/var/mobile/Library/Preferences/com.solidglass.lockmusic18.plist)
 // ============================================================================
-static UIImage *LM18PadlockIconImage(void) {
-    static UIImage *img = nil;
-    if (img) return img;
+static UIColor *gLM18ClockColor = nil;
+static UIColor *gLM18WidgetColor = nil;
+static CGFloat gLM18ClockAlpha = 0.97f;
+
+static UIColor *LM18ColorFromHexString(NSString *hex) {
+    if (!hex || ![hex isKindOfClass:[NSString class]]) return nil;
+    NSString *s = [[hex stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] uppercaseString];
+    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+    if (s.length == 3) {
+        NSString *r = [s substringWithRange:NSMakeRange(0, 1)];
+        NSString *g = [s substringWithRange:NSMakeRange(1, 1)];
+        NSString *b = [s substringWithRange:NSMakeRange(2, 1)];
+        s = [NSString stringWithFormat:@"%@%@%@%@%@%@", r, r, g, g, b, b];
+    }
+    if (s.length != 6) return nil;
+    unsigned int rgb = 0;
+    NSScanner *sc = [NSScanner scannerWithString:s];
+    if (![sc scanHexInt:&rgb]) return nil;
+    CGFloat r = (CGFloat)((rgb >> 16) & 0xFF) / 255.0f;
+    CGFloat g = (CGFloat)((rgb >> 8) & 0xFF) / 255.0f;
+    CGFloat b = (CGFloat)(rgb & 0xFF) / 255.0f;
+    return [UIColor colorWithRed:r green:g blue:b alpha:1.0f];
+}
+
+static void LM18ReloadUserPreferences(void) {
+    NSString *plistPath = @"/var/mobile/Library/Preferences/com.solidglass.lockmusic18.plist";
+    NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+
+    NSString *clockPreset = [prefs objectForKey:@"clockColorPreset"];
+    NSString *clockHex = [prefs objectForKey:@"clockCustomHex"];
+    UIColor *clkColor = nil;
+    if ([clockPreset isKindOfClass:[NSString class]] && [clockPreset isEqualToString:@"custom"]) {
+        clkColor = LM18ColorFromHexString(clockHex);
+    } else if ([clockPreset isKindOfClass:[NSString class]] && clockPreset.length > 0) {
+        clkColor = LM18ColorFromHexString(clockPreset);
+    }
+    gLM18ClockColor = clkColor ? clkColor : [UIColor whiteColor];
+
+    id alphaObj = [prefs objectForKey:@"clockAlpha"];
+    if ([alphaObj isKindOfClass:[NSNumber class]]) {
+        gLM18ClockAlpha = MAX(0.50f, MIN(1.0f, [(NSNumber *)alphaObj floatValue]));
+    } else {
+        gLM18ClockAlpha = 0.97f;
+    }
+
+    NSString *widPreset = [prefs objectForKey:@"widgetColorPreset"];
+    NSString *widHex = [prefs objectForKey:@"widgetCustomHex"];
+    UIColor *widColor = nil;
+    if (![widPreset isKindOfClass:[NSString class]] || widPreset.length == 0 || [widPreset isEqualToString:@"sync"]) {
+        widColor = gLM18ClockColor;
+    } else if ([widPreset isEqualToString:@"custom"]) {
+        widColor = LM18ColorFromHexString(widHex);
+    } else {
+        widColor = LM18ColorFromHexString(widPreset);
+    }
+    gLM18WidgetColor = widColor ? widColor : gLM18ClockColor;
+}
+
+static UIColor *LM18CurrentClockColor(CGFloat alphaMult) {
+    if (!gLM18ClockColor) LM18ReloadUserPreferences();
+    return [gLM18ClockColor colorWithAlphaComponent:MAX(0.15f, MIN(1.0f, gLM18ClockAlpha * alphaMult))];
+}
+
+static UIColor *LM18CurrentWidgetColor(CGFloat alphaMult) {
+    if (!gLM18WidgetColor) LM18ReloadUserPreferences();
+    return [gLM18WidgetColor colorWithAlphaComponent:MAX(0.15f, MIN(1.0f, alphaMult))];
+}
+
+// ============================================================================
+// Crisp Retina @2x CoreGraphics Vector Icons
+// ============================================================================
+static UIImage *LM18PadlockIconImageWithColor(UIColor *tint) {
+    UIColor *c = tint ? tint : [UIColor whiteColor];
     CGSize sz = CGSizeMake(14.0f, 17.0f);
     UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-    [[UIColor whiteColor] setFill];
-    [[UIColor whiteColor] setStroke];
+    [c setFill];
+    [c setStroke];
 
     CGContextSetLineWidth(ctx, 1.85f);
     CGContextSetLineCap(ctx, kCGLineCapRound);
@@ -660,9 +730,13 @@ static UIImage *LM18PadlockIconImage(void) {
     CGPathRelease(sh);
 
     [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(2.0f, 7.6f, 10.0f, 8.0f) cornerRadius:2.0f] fill];
-    img = UIGraphicsGetImageFromCurrentImageContext();
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     return img;
+}
+
+static UIImage *LM18PadlockIconImage(void) {
+    return LM18PadlockIconImageWithColor(LM18CurrentClockColor(1.0f));
 }
 
 static UIImage *LM18FlashlightIconImage(UIColor *tint) {
@@ -721,11 +795,12 @@ static UIImage *LM18CameraIconImage(void) {
 }
 
 static UIImage *LM18BatteryBoltIconImage(BOOL charging) {
+    UIColor *tint = LM18CurrentWidgetColor(1.0f);
     CGSize sz = CGSizeMake(16.0f, 12.0f);
     UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-    [[UIColor whiteColor] setStroke];
-    [[UIColor whiteColor] setFill];
+    [tint setStroke];
+    [tint setFill];
 
     UIBezierPath *body = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(1.0f, 2.0f, 11.5f, 8.0f) cornerRadius:2.0f];
     body.lineWidth = 1.2f;
@@ -755,11 +830,12 @@ static UIImage *LM18BatteryBoltIconImage(BOOL charging) {
 }
 
 static UIImage *LM18WeatherIconForCode(int code) {
+    UIColor *tint = LM18CurrentWidgetColor(1.0f);
     CGSize sz = CGSizeMake(18.0f, 15.0f);
     UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
-    [[UIColor whiteColor] setFill];
-    [[UIColor whiteColor] setStroke];
+    [tint setFill];
+    [tint setStroke];
 
     BOOL isRain = ((code >= 5 && code <= 18) || code == 35 || (code >= 37 && code <= 47));
     BOOL isSunny = (code == 32 || code == 34 || code == 36);
@@ -1238,6 +1314,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @property (nonatomic, strong) UIView *colonTopDot;
 @property (nonatomic, strong) UIView *colonBotDot;
 - (void)updateClockAndDate;
+- (void)applyThemeColors;
 @end
 
 static NSString *LM18LoadCustomClockFontName(void) {
@@ -1289,7 +1366,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 
     if (!chosenPath) return nil;
 
-    NSData *fontData = [NSData dataWithContentsOfFile:chosenPath];
+    NSData *fontData = [NSData dataWithContentsOfFile:chosenPath options:NSDataReadingMappedIfSafe error:nil];
     if (!fontData || fontData.length < 128) return nil;
 
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)fontData);
@@ -1379,6 +1456,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
         self.colonBotDot.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.96f];
         [self addSubview:self.colonBotDot];
 
+        [self applyThemeColors];
         [self updateClockAndDate];
     }
     return self;
@@ -1460,33 +1538,61 @@ static NSString *LM18LoadCustomClockFontName(void) {
     [self layoutClockDigits];
 }
 
+- (void)applyThemeColors {
+    UIColor *clkColor = LM18CurrentClockColor(1.0f);
+    UIColor *dateColor = LM18CurrentClockColor(0.96f);
+    self.padlockView.image = LM18PadlockIconImageWithColor(clkColor);
+    self.dateLabel.textColor = dateColor;
+    self.h0Label.textColor = clkColor;
+    self.h1Label.textColor = clkColor;
+    self.m0Label.textColor = clkColor;
+    self.m1Label.textColor = clkColor;
+    self.colonTopDot.backgroundColor = clkColor;
+    self.colonBotDot.backgroundColor = clkColor;
+}
+
 - (void)updateClockAndDate {
     NSDate *now = [NSDate date];
-    NSDateFormatter *hf = [[NSDateFormatter alloc] init];
-    [hf setDateFormat:@"HH"];
-    NSDateFormatter *mf = [[NSDateFormatter alloc] init];
-    [mf setDateFormat:@"mm"];
-    NSString *hh = [hf stringFromDate:now];
-    NSString *mm = [mf stringFromDate:now];
-    if (hh.length < 2) hh = @"00";
-    if (mm.length < 2) mm = @"00";
-    self.h0Label.text = [hh substringWithRange:NSMakeRange(0, 1)];
-    self.h1Label.text = [hh substringWithRange:NSMakeRange(1, 1)];
-    self.m0Label.text = [mm substringWithRange:NSMakeRange(0, 1)];
-    self.m1Label.text = [mm substringWithRange:NSMakeRange(1, 1)];
-    [self layoutClockDigits];
+    NSCalendar *cal = [NSCalendar currentCalendar];
+    NSDateComponents *c = [cal components:(NSHourCalendarUnit | NSMinuteCalendarUnit | NSWeekdayCalendarUnit | NSDayCalendarUnit | NSMonthCalendarUnit) fromDate:now];
+
+    NSInteger hr = c.hour;
+    NSInteger mn = c.minute;
+    NSString *sH0 = [NSString stringWithFormat:@"%ld", (long)(hr / 10)];
+    NSString *sH1 = [NSString stringWithFormat:@"%ld", (long)(hr % 10)];
+    NSString *sM0 = [NSString stringWithFormat:@"%ld", (long)(mn / 10)];
+    NSString *sM1 = [NSString stringWithFormat:@"%ld", (long)(mn % 10)];
+
+    BOOL digitsChanged = (![sH0 isEqualToString:self.h0Label.text] ||
+                          ![sH1 isEqualToString:self.h1Label.text] ||
+                          ![sM0 isEqualToString:self.m0Label.text] ||
+                          ![sM1 isEqualToString:self.m1Label.text]);
+    if (digitsChanged) {
+        self.h0Label.text = sH0;
+        self.h1Label.text = sH1;
+        self.m0Label.text = sM0;
+        self.m1Label.text = sM1;
+        [self layoutClockDigits];
+    }
 
     if (LM18IsVietnamese()) {
-        NSCalendar *cal = [NSCalendar currentCalendar];
-        NSDateComponents *c = [cal components:(NSWeekdayCalendarUnit | NSDayCalendarUnit | NSMonthCalendarUnit) fromDate:now];
         NSArray *days = [NSArray arrayWithObjects:@"Ch\u1ee7 Nh\u1eadt", @"Th\u1ee9 Hai", @"Th\u1ee9 Ba", @"Th\u1ee9 T\u01b0", @"Th\u1ee9 N\u0103m", @"Th\u1ee9 S\u00e1u", @"Th\u1ee9 B\u1ea3y", nil];
         NSInteger wd = c.weekday - 1;
         NSString *wdStr = (wd >= 0 && wd < (NSInteger)days.count) ? [days objectAtIndex:(NSUInteger)wd] : @"";
-        self.dateLabel.text = [NSString stringWithFormat:@"%@, %ld th\u00e1ng %ld", wdStr, (long)c.day, (long)c.month];
+        NSString *dateStr = [NSString stringWithFormat:@"%@, %ld th\u00e1ng %ld", wdStr, (long)c.day, (long)c.month];
+        if (![dateStr isEqualToString:self.dateLabel.text]) {
+            self.dateLabel.text = dateStr;
+        }
     } else {
-        NSDateFormatter *df = [[NSDateFormatter alloc] init];
-        [df setDateFormat:@"EEEE, d MMMM"];
-        self.dateLabel.text = [df stringFromDate:now];
+        static NSDateFormatter *enDF = nil;
+        if (!enDF) {
+            enDF = [[NSDateFormatter alloc] init];
+            [enDF setDateFormat:@"EEEE, d MMMM"];
+        }
+        NSString *dateStr = [enDF stringFromDate:now];
+        if (![dateStr isEqualToString:self.dateLabel.text]) {
+            self.dateLabel.text = dateStr;
+        }
     }
 }
 
@@ -1509,6 +1615,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, strong) UILabel *hiLoTopLabel;
 @property (nonatomic, strong) UILabel *hiLoBotLabel;
 - (void)refreshWidgets;
+- (void)applyThemeColors;
 @end
 
 @implementation LM18WidgetsRowView
@@ -1670,15 +1777,24 @@ static NSString *LM18LoadCustomClockFontName(void) {
     return MAX(0, MIN(100, pct));
 }
 
+- (void)applyThemeColors {
+    self.batteryPctLabel.textColor = LM18CurrentWidgetColor(1.0f);
+    self.batterySubLabel.textColor = LM18CurrentWidgetColor(0.92f);
+    self.weatherTempLabel.textColor = LM18CurrentWidgetColor(1.0f);
+    self.hiLoTopLabel.textColor = LM18CurrentWidgetColor(0.98f);
+    self.hiLoBotLabel.textColor = LM18CurrentWidgetColor(0.80f);
+}
+
 - (void)updateBatteryBarFill {
     BOOL charging = NO;
     int pct = [self exactBatteryPercentageCharging:&charging];
     float lvl = MAX(0.05f, MIN(1.0f, (float)pct / 100.0f));
     self.batteryFill.frame = CGRectMake(0.0f, 0.0f, self.batteryTrack.bounds.size.width * lvl, self.batteryTrack.bounds.size.height);
-    self.batteryFill.backgroundColor = charging ? [UIColor colorWithRed:0.25f green:0.86f blue:0.44f alpha:1.0f] : [UIColor whiteColor];
+    self.batteryFill.backgroundColor = charging ? [UIColor colorWithRed:0.25f green:0.86f blue:0.44f alpha:1.0f] : LM18CurrentWidgetColor(1.0f);
 }
 
 - (void)refreshWidgets {
+    [self applyThemeColors];
     BOOL charging = NO;
     int pct = [self exactBatteryPercentageCharging:&charging];
 
@@ -2269,7 +2385,14 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (BOOL)isStockClutterView:(UIView *)view;
 - (BOOL)isPasscodeView:(UIView *)view;
 - (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame;
+- (void)reloadThemePreferences;
 @end
+
+static void LM18DarwinPrefsChangedCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[LM18LockController sharedController] reloadThemePreferences];
+    });
+}
 
 static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
@@ -2306,6 +2429,14 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     [nc addObserver:self selector:@selector(onBatteryOrTimeNotification:) name:UIApplicationSignificantTimeChangeNotification object:nil];
     [nc addObserver:self selector:@selector(onPasscodeDismissedNotification:) name:@"LM18PasscodeDismissedNotification" object:nil];
 
+    LM18ReloadUserPreferences();
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                                    NULL,
+                                    LM18DarwinPrefsChangedCallback,
+                                    CFSTR("com.solidglass.lockmusic18/prefsChanged"),
+                                    NULL,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+
     [UIDevice currentDevice].batteryMonitoringEnabled = YES;
     @try {
         [[MPMusicPlayerController iPodMusicPlayer] beginGeneratingPlaybackNotifications];
@@ -2324,6 +2455,12 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
 - (void)onPasscodeDismissedNotification:(NSNotification *)note {
     [self handleUnlockCancelled];
+}
+
+- (void)reloadThemePreferences {
+    LM18ReloadUserPreferences();
+    [self.clockHeaderView applyThemeColors];
+    [self.widgetsRowView refreshWidgets];
 }
 
 - (BOOL)isUnlockSuppressed {
