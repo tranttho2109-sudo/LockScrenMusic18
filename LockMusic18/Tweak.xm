@@ -5035,7 +5035,7 @@ static void LM18CleanStockNotificationChromeInView(UIView *root, UIView *keepCar
     if (!root || depth > 4) return;
     CGFloat superH = root.bounds.size.height;
     for (UIView *sub in root.subviews) {
-        if (sub == keepCard || sub.tag == 180901 || sub.tag == 180902) continue;
+        if (sub == keepCard || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904) continue;
         if ([sub isKindOfClass:[UILabel class]]) continue;
 
         NSString *cls = NSStringFromClass([sub class]);
@@ -5092,7 +5092,7 @@ static void LM18CleanStockNotificationChromeInView(UIView *root, UIView *keepCar
 static void LM18CollectLabelsInView(UIView *root, NSMutableArray *outLabels, int depth) {
     if (!root || depth > 5) return;
     for (UIView *sub in root.subviews) {
-        if (sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.hidden) continue;
+        if (sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904 || sub.hidden) continue;
         if ([sub isKindOfClass:[UILabel class]]) {
             [outLabels addObject:sub];
         } else {
@@ -5181,7 +5181,7 @@ static void LM18CenterAppIconsInCell(UIView *root, UIView *cell, int depth) {
     if (!root || !cell || depth > 4) return;
     CGFloat h = cell.bounds.size.height;
     for (UIView *sub in root.subviews) {
-        if (sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.hidden) continue;
+        if (sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904 || sub.hidden) continue;
         if ([sub isKindOfClass:[UIImageView class]]) {
             if (sub.bounds.size.width >= 20.0f && sub.bounds.size.width <= 54.0f &&
                 sub.bounds.size.height >= 20.0f && sub.bounds.size.height <= 54.0f) {
@@ -5427,17 +5427,45 @@ static void LM18StyleNotificationCell(UIView *cell) {
     // Clean stock glossy backgrounds & dividers cleanly at all subview levels
     LM18CleanStockNotificationChromeInView(cell, card, 0);
 
+    // Match 1st floating alert cell (SBAwayBulletinFloatingCell) visually 1:1 with standard List Mode cards:
+    // add crisp right-aligned "bây giờ" timestamp and use balanced top offset (floating cells already have built-in top inset!)
+    Class floatCls = NSClassFromString(@"SBAwayBulletinFloatingCell");
+    BOOL isFloatingCell = (floatCls && [cell isKindOfClass:floatCls]);
+    UILabel *floatTimeLbl = (UILabel *)[cell viewWithTag:180904];
+    if (isFloatingCell) {
+        if (!floatTimeLbl) {
+            floatTimeLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+            floatTimeLbl.tag = 180904;
+            floatTimeLbl.backgroundColor = [UIColor clearColor];
+            floatTimeLbl.textColor = [UIColor colorWithWhite:1.0f alpha:0.90f];
+            floatTimeLbl.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.35f];
+            floatTimeLbl.shadowOffset = CGSizeMake(0.0f, 1.0f);
+            floatTimeLbl.textAlignment = NSTextAlignmentRight;
+            floatTimeLbl.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:12.5f];
+            if (!floatTimeLbl.font) floatTimeLbl.font = [UIFont boldSystemFontOfSize:12.5f];
+            floatTimeLbl.text = LM18IsVietnamese() ? @"b\u00e2y gi\u1edd" : @"now";
+            floatTimeLbl.userInteractionEnabled = NO;
+            [cell addSubview:floatTimeLbl];
+        }
+        floatTimeLbl.hidden = NO;
+        if (CGAffineTransformIsIdentity(floatTimeLbl.transform)) {
+            floatTimeLbl.frame = CGRectMake(w - 18.0f - 66.0f, 14.0f, 66.0f, 16.0f);
+        }
+    } else if (floatTimeLbl) {
+        floatTimeLbl.hidden = YES;
+    }
+
     // On iOS 6 SBAwayBulletinCell, title ("Discord"), message, and timestamp ("bây giờ") are drawn
     // directly by SBBulletinCellContentViewBase's drawRect: near the top of contentView (~y=5..40pt).
-    // Shifting contentView down by +8.5pt (or +10pt on taller rows) vertically centers all drawn text
-    // inside the plump 64pt glass pill, while LM18CenterAppIconsInCell keeps the 28x28 icon dead-center!
-    CGFloat innerW = w - 24.0f;
-    CGFloat textTopPad = (h >= 70.0f) ? 10.0f : 8.5f;
+    // Shifting contentView down by +8.5pt (or +2pt on SBAwayBulletinFloatingCell which already has top padding)
+    // vertically centers all drawn text inside the plump 64pt glass pill, while LM18CenterAppIconsInCell keeps the 28x28 icon dead-center!
+    CGFloat innerW = isFloatingCell ? (w - 86.0f) : (w - 24.0f);
+    CGFloat textTopPad = isFloatingCell ? 2.0f : ((h >= 70.0f) ? 10.0f : 8.5f);
     if (tc && CGAffineTransformIsIdentity(tc.contentView.transform)) {
         tc.contentView.frame = CGRectMake(8.0f, textTopPad, innerW, MAX(40.0f, h - textTopPad));
         tc.contentView.clipsToBounds = YES;
         for (UIView *sub in tc.contentView.subviews) {
-            if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.hidden) continue;
+            if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904 || sub.hidden) continue;
             if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
             CGRect sf = sub.frame;
             BOOL mod = NO;
@@ -5457,7 +5485,7 @@ static void LM18StyleNotificationCell(UIView *cell) {
         }
     }
     for (UIView *sub in cell.subviews) {
-        if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub == tc.contentView || sub.hidden) continue;
+        if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904 || sub == tc.contentView || sub.hidden) continue;
         if (!CGAffineTransformIsIdentity(sub.transform)) continue;
         if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
         CGRect sf = sub.frame;
@@ -5488,12 +5516,14 @@ static void LM18StyleNotificationCell(UIView *cell) {
         UIView *sc = weakCell;
         if (sc && !LM18IsCellSliding(sc) && sc.superview && sc.bounds.size.width >= 100.0f) {
             UIView *keep = [sc viewWithTag:180901];
+            Class fc = NSClassFromString(@"SBAwayBulletinFloatingCell");
+            BOOL isFl = (fc && [sc isKindOfClass:fc]);
             if ([sc isKindOfClass:[UITableViewCell class]]) {
                 UITableViewCell *stc = (UITableViewCell *)sc;
                 if (CGAffineTransformIsIdentity(stc.contentView.transform)) {
                     CGFloat sh = sc.bounds.size.height;
-                    CGFloat sw = sc.bounds.size.width - 24.0f;
-                    CGFloat sp = (sh >= 70.0f) ? 10.0f : 8.5f;
+                    CGFloat sw = isFl ? (sc.bounds.size.width - 86.0f) : (sc.bounds.size.width - 24.0f);
+                    CGFloat sp = isFl ? 2.0f : ((sh >= 70.0f) ? 10.0f : 8.5f);
                     stc.contentView.frame = CGRectMake(8.0f, sp, sw, MAX(40.0f, sh - sp));
                 }
             }
@@ -5741,6 +5771,19 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
         } @catch (NSException *e) {
         }
     }
+    if (!bv && tableView) {
+        UIView *p = tableView.superview;
+        int guard = 0;
+        while (p && guard < 4) {
+            NSString *cn = NSStringFromClass([p class]);
+            if (cn && [cn rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                bv = (SBAwayBulletinListView *)p;
+                break;
+            }
+            p = p.superview;
+            guard++;
+        }
+    }
 
     Class floatCls = NSClassFromString(@"SBAwayBulletinFloatingCell");
     BOOL isFloating = (floatCls && [cell isKindOfClass:floatCls]);
@@ -5753,12 +5796,12 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
         return;
     }
 
-    // Floating 1st-alert cell detected! Auto-discover the opposite List style (zero enum guessing)
-    // and switch immediately to sleek uniform List Mode (with "bây giờ" + full scroll)!
+    // Only flip viewStyle once the true List Mode enum value has been observed (or if curStyle == 0 -> 1);
+    // never blindly pass an invalid style!
     int listStyle = (gLM18DetectedListViewStyle >= 0)
         ? gLM18DetectedListViewStyle
-        : ((curStyle == 0) ? 1 : 0);
-    gLM18DetectedListViewStyle = listStyle;
+        : ((curStyle == 0) ? 1 : -1);
+    if (listStyle < 0) return;
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - gLM18LastStyleFlipTime < 0.35) return;
@@ -5843,8 +5886,12 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     gLM18BulletinListController = self;
     CGFloat origH = %orig;
-    // Uniform plump iOS 18 notification pill height (~64-72pt row -> ~57-65pt frosted card!)
-    return MAX(64.0f, MIN(74.0f, origH + 14.0f));
+    // Uniform 64pt iOS 18 notification pill height for both 1st floating alert & list cards
+    // (only expand slightly for very long 3+ line messages where origH > 84pt!)
+    if (origH > 84.0f) {
+        return MIN(82.0f, origH);
+    }
+    return 64.0f;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
