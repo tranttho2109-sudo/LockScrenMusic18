@@ -4316,7 +4316,6 @@ static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
         view.userInteractionEnabled = NO;
     } else if ([ctrl isPasscodeView:view]) {
         [ctrl hideStockClutterInAwayView:self];
-        P18AttachAndActivateOverlayIfNeeded(view);
     } else if (view) {
         NSString *clsName = NSStringFromClass([view class]);
         if (clsName && [clsName rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
@@ -4610,116 +4609,77 @@ static UIImage *P18PadlockIconImage(void) {
 }
 
 static UIImage *P18CaptureBlurredLockWallpaper(UIView *lockView) {
+    // 1. Reuse LockMusic18's already-blurred wallpaper if available (instant & 0% freeze risk!)
+    LM18LockController *lm = [LM18LockController sharedController];
+    if (lm && lm.cachedWallpaperBlur) {
+        return lm.cachedWallpaperBlur;
+    }
+
+    // 2. Otherwise render ONLY raw SBUIController wallpaperView (NEVER av.window & NEVER toggle hidden!)
     UIView *sourceView = nil;
-    NSMutableArray *hiddenViews = [NSMutableArray array];
-    NSMutableArray *prevStates = [NSMutableArray array];
-
-    Class acCls = NSClassFromString(@"SBAwayController");
-    if (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)]) {
-        SBAwayController *ac = [acCls sharedAwayControllerIfExists];
-        SBAwayView *av = (ac && [ac respondsToSelector:@selector(awayView)]) ? [ac awayView] : nil;
-        if (av) {
-            sourceView = av.window ? av.window : av;
-            for (UIView *sub in av.subviews) {
-                NSString *cls = NSStringFromClass([sub class]);
-                BOOL isOverlay = (sub == lockView) ||
-                    (cls && ([cls rangeOfString:@"LM18" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                             [cls rangeOfString:@"DeviceLock" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                             [cls rangeOfString:@"Passcode" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                             [cls rangeOfString:@"Bulletin" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                             [cls rangeOfString:@"AwayDate" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                             [cls rangeOfString:@"LockBar" options:NSCaseInsensitiveSearch].location != NSNotFound));
-                if (isOverlay && !sub.hidden) {
-                    [hiddenViews addObject:sub];
-                    [prevStates addObject:[NSNumber numberWithBool:sub.hidden]];
-                    sub.hidden = YES;
-                }
-            }
+    Class uiCls = NSClassFromString(@"SBUIController");
+    if (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) {
+        SBUIController *uic = [uiCls sharedInstance];
+        if (uic && [uic respondsToSelector:@selector(wallpaperView)]) {
+            sourceView = [uic wallpaperView];
         }
     }
+    if (!sourceView) return nil;
 
-    if (lockView && !lockView.hidden && ![hiddenViews containsObject:lockView]) {
-        [hiddenViews addObject:lockView];
-        [prevStates addObject:[NSNumber numberWithBool:lockView.hidden]];
-        lockView.hidden = YES;
-    }
+    CGSize srcSize = sourceView.bounds.size;
+    if (srcSize.width < 100.0f || srcSize.height < 100.0f) return nil;
 
-    if (!sourceView && lockView && lockView.window) {
-        sourceView = lockView.window;
-    }
-    if (!sourceView) {
-        Class uiCls = NSClassFromString(@"SBUIController");
-        if (uiCls && [uiCls respondsToSelector:@selector(sharedInstance)]) {
-            SBUIController *uic = [uiCls sharedInstance];
-            if (uic && [uic respondsToSelector:@selector(wallpaperView)]) {
-                sourceView = [uic wallpaperView];
-            }
-        }
-    }
+    size_t width = 56;
+    size_t height = (size_t)MAX(56.0f, floorf((float)(56.0f * (srcSize.height / srcSize.width))));
+    size_t bytesPerRow = width * 4;
+    size_t bufSize = bytesPerRow * height;
 
+    void *inBuf = calloc(1, bufSize);
+    void *outBuf = malloc(bufSize);
     UIImage *result = nil;
-    if (sourceView) {
-        CGSize srcSize = sourceView.bounds.size;
-        if (srcSize.width >= 100.0f && srcSize.height >= 100.0f) {
-            size_t width = 64;
-            size_t height = (size_t)MAX(64.0f, floorf((float)(64.0f * (srcSize.height / srcSize.width))));
-            size_t bytesPerRow = width * 4;
-            size_t bufSize = bytesPerRow * height;
 
-            void *inBuf = calloc(1, bufSize);
-            void *outBuf = malloc(bufSize);
+    if (inBuf && outBuf) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        if (cs) {
+            CGContextRef ctx = CGBitmapContextCreate(inBuf, width, height, 8, bytesPerRow, cs,
+                                                     kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+            if (ctx) {
+                CGContextSetRGBFillColor(ctx, 0.08f, 0.08f, 0.11f, 1.0f);
+                CGContextFillRect(ctx, CGRectMake(0.0f, 0.0f, (CGFloat)width, (CGFloat)height));
+                CGContextTranslateCTM(ctx, 0.0f, (CGFloat)height);
+                CGContextScaleCTM(ctx, (CGFloat)width / srcSize.width, -((CGFloat)height / srcSize.height));
+                [sourceView.layer renderInContext:ctx];
+                CGContextRelease(ctx);
 
-            if (inBuf && outBuf) {
-                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-                if (cs) {
-                    CGContextRef ctx = CGBitmapContextCreate(inBuf, width, height, 8, bytesPerRow, cs,
-                                                             kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
-                    if (ctx) {
-                        CGContextSetRGBFillColor(ctx, 0.08f, 0.08f, 0.11f, 1.0f);
-                        CGContextFillRect(ctx, CGRectMake(0.0f, 0.0f, (CGFloat)width, (CGFloat)height));
-                        CGContextTranslateCTM(ctx, 0.0f, (CGFloat)height);
-                        CGContextScaleCTM(ctx, (CGFloat)width / srcSize.width, -((CGFloat)height / srcSize.height));
-                        [sourceView.layer renderInContext:ctx];
-                        CGContextRelease(ctx);
+                vImage_Buffer src = { inBuf, height, width, bytesPerRow };
+                vImage_Buffer dst = { outBuf, height, width, bytesPerRow };
+                uint32_t k = 15;
+                vImage_Error err = vImageBoxConvolve_ARGB8888(&src, &dst, NULL, 0, 0, k, k, NULL, kvImageEdgeExtend);
+                if (err == kvImageNoError) {
+                    err = vImageBoxConvolve_ARGB8888(&dst, &src, NULL, 0, 0, k, k, NULL, kvImageEdgeExtend);
+                }
+                if (err == kvImageNoError) {
+                    err = vImageBoxConvolve_ARGB8888(&src, &dst, NULL, 0, 0, k, k, NULL, kvImageEdgeExtend);
+                }
 
-                        vImage_Buffer src = { inBuf, height, width, bytesPerRow };
-                        vImage_Buffer dst = { outBuf, height, width, bytesPerRow };
-                        uint32_t k = 19;
-                        vImage_Error err = vImageBoxConvolve_ARGB8888(&src, &dst, NULL, 0, 0, k, k, NULL, kvImageEdgeExtend);
-                        if (err == kvImageNoError) {
-                            err = vImageBoxConvolve_ARGB8888(&dst, &src, NULL, 0, 0, k, k, NULL, kvImageEdgeExtend);
-                        }
-                        if (err == kvImageNoError) {
-                            err = vImageBoxConvolve_ARGB8888(&src, &dst, NULL, 0, 0, k, k, NULL, kvImageEdgeExtend);
-                        }
-
-                        void *finalBuf = (err == kvImageNoError) ? outBuf : inBuf;
-                        CGContextRef outCtx = CGBitmapContextCreate(finalBuf, width, height, 8, bytesPerRow, cs,
-                                                                    kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
-                        if (outCtx) {
-                            CGImageRef imgRef = CGBitmapContextCreateImage(outCtx);
-                            if (imgRef) {
-                                result = [UIImage imageWithCGImage:imgRef];
-                                CGImageRelease(imgRef);
-                            }
-                            CGContextRelease(outCtx);
-                        }
+                void *finalBuf = (err == kvImageNoError) ? outBuf : inBuf;
+                CGContextRef outCtx = CGBitmapContextCreate(finalBuf, width, height, 8, bytesPerRow, cs,
+                                                            kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+                if (outCtx) {
+                    CGImageRef imgRef = CGBitmapContextCreateImage(outCtx);
+                    if (imgRef) {
+                        result = [UIImage imageWithCGImage:imgRef];
+                        CGImageRelease(imgRef);
                     }
-                    CGColorSpaceRelease(cs);
+                    CGContextRelease(outCtx);
                 }
             }
-
-            if (inBuf) free(inBuf);
-            if (outBuf) free(outBuf);
+            CGColorSpaceRelease(cs);
         }
     }
 
-    for (NSUInteger i = 0; i < hiddenViews.count; i++) {
-        UIView *v = [hiddenViews objectAtIndex:i];
-        BOOL prev = [[prevStates objectAtIndex:i] boolValue];
-        v.hidden = prev;
-    }
-
+    if (inBuf) free(inBuf);
+    if (outBuf) free(outBuf);
     return result;
 }
 
@@ -5109,22 +5069,28 @@ static UIImage *P18CaptureBlurredLockWallpaper(UIView *lockView) {
         if (sv && [sv respondsToSelector:@selector(subtitle)] && subtitle.length == 0) subtitle = [sv subtitle];
     }
 
+    NSString *finalTitle = nil;
     if (title.length == 0 ||
         [title isEqualToString:@"Nh\u1eadp M\u1eadt kh\u1ea9u"] ||
         [title isEqualToString:@"Enter Passcode"]) {
-        self.titleLabel.text = P18DefaultTitleText();
+        finalTitle = P18DefaultTitleText();
     } else {
-        self.titleLabel.text = title;
+        finalTitle = title;
+    }
+    if (![self.titleLabel.text isEqualToString:finalTitle]) {
+        self.titleLabel.text = finalTitle;
     }
 
-    if (subtitle.length > 0) {
-        self.subtitleLabel.text = subtitle;
-        self.subtitleLabel.hidden = NO;
-    } else {
-        self.subtitleLabel.text = @"";
-        self.subtitleLabel.hidden = YES;
+    BOOL wantSubHidden = (subtitle.length == 0);
+    NSString *finalSub = wantSubHidden ? @"" : subtitle;
+    BOOL subVisChanged = (self.subtitleLabel.hidden != wantSubHidden);
+    if (![self.subtitleLabel.text isEqualToString:finalSub]) {
+        self.subtitleLabel.text = finalSub;
     }
-    [self setNeedsLayout];
+    if (subVisChanged) {
+        self.subtitleLabel.hidden = wantSubHidden;
+        [self setNeedsLayout];
+    }
 }
 
 - (void)playWrongPasscodeShake {
@@ -5284,6 +5250,7 @@ static UIImage *P18CaptureBlurredLockWallpaper(UIView *lockView) {
 @end
 
 static char kP18OverlayAssocKey;
+static BOOL gP18InLayout = NO;
 
 static P18PasscodeOverlayView *P18OverlayForLockView(UIView *lv, BOOL createIfMissing) {
     if (!lv || !P18IsNumericPasscodeLockView(lv)) return nil;
@@ -5297,38 +5264,42 @@ static P18PasscodeOverlayView *P18OverlayForLockView(UIView *lv, BOOL createIfMi
 }
 
 static void P18StyleStockSubviewsAndBringOverlayFront(UIView *lv) {
+    if (gP18InLayout || !lv) return;
     P18PasscodeOverlayView *ov = P18OverlayForLockView(lv, YES);
     if (!ov) return;
+    gP18InLayout = YES;
     lv.clipsToBounds = NO;
     lv.backgroundColor = [UIColor clearColor];
     for (UIView *sub in lv.subviews) {
         if (sub != ov) {
-            sub.alpha = 0.0f;
-            sub.userInteractionEnabled = NO;
+            if (sub.alpha != 0.0f) sub.alpha = 0.0f;
+            if (sub.userInteractionEnabled) sub.userInteractionEnabled = NO;
         }
     }
-    ov.frame = lv.bounds;
-    ov.alpha = 1.0f;
-    ov.hidden = NO;
-    [lv bringSubviewToFront:ov];
+    if (!CGRectEqualToRect(ov.frame, lv.bounds)) {
+        ov.frame = lv.bounds;
+    }
+    if (ov.alpha != 1.0f) ov.alpha = 1.0f;
+    if (ov.hidden) ov.hidden = NO;
+    if (lv.subviews.lastObject != ov) {
+        [lv bringSubviewToFront:ov];
+    }
+    gP18InLayout = NO;
 }
 
 static void P18AttachAndActivateOverlayIfNeeded(UIView *lv) {
-    if (!lv) return;
-    if (P18IsNumericPasscodeLockView(lv)) {
-        P18PasscodeOverlayView *ov = P18OverlayForLockView(lv, YES);
-        P18StyleStockSubviewsAndBringOverlayFront(lv);
-        [ov refreshWallpaperBlur];
+    if (!lv || !P18IsNumericPasscodeLockView(lv)) return;
+    P18StyleStockSubviewsAndBringOverlayFront(lv);
+    P18PasscodeOverlayView *ov = P18OverlayForLockView(lv, NO);
+    if (ov) {
         [ov syncFromHostLockViewAnimated:NO];
-        return;
-    }
-    for (UIView *sub in lv.subviews) {
-        if (P18IsNumericPasscodeLockView(sub)) {
-            P18PasscodeOverlayView *ov = P18OverlayForLockView(sub, YES);
-            P18StyleStockSubviewsAndBringOverlayFront(sub);
-            [ov refreshWallpaperBlur];
-            [ov syncFromHostLockViewAnimated:NO];
-        }
+        __weak P18PasscodeOverlayView *weakOv = ov;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            P18PasscodeOverlayView *ss = weakOv;
+            if (ss && ss.window) {
+                [ss refreshWallpaperBlur];
+            }
+        });
     }
 }
 
@@ -5342,21 +5313,20 @@ static void P18NotifyDismissedIfStillLocked(void) {
     }
 }
 
+// Hook ONLY the single base class SBDeviceLockView (NEVER duplicate hooks on parent + subclass!)
 %hook SBDeviceLockView
-
-+ (id)newWithStyle:(int)style interfaceOrientation:(int)orientation showsEmergencyCall:(BOOL)showsEmergency {
-    id v = %orig;
-    if (style == 0 && [v isKindOfClass:[UIView class]]) {
-        P18StyleStockSubviewsAndBringOverlayFront((UIView *)v);
-    }
-    return v;
-}
 
 - (void)didMoveToWindow {
     %orig;
     if (!P18IsNumericPasscodeLockView(self)) return;
     if (self.window) {
-        P18AttachAndActivateOverlayIfNeeded(self);
+        __weak UIView *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *ss = weakSelf;
+            if (ss && ss.window) {
+                P18AttachAndActivateOverlayIfNeeded(ss);
+            }
+        });
     } else {
         P18NotifyDismissedIfStillLocked();
     }
@@ -5366,7 +5336,13 @@ static void P18NotifyDismissedIfStillLocked(void) {
     %orig;
     if (!P18IsNumericPasscodeLockView(self)) return;
     if (!hidden && self.window) {
-        P18AttachAndActivateOverlayIfNeeded(self);
+        __weak UIView *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIView *ss = weakSelf;
+            if (ss && ss.window && !ss.hidden) {
+                P18AttachAndActivateOverlayIfNeeded(ss);
+            }
+        });
     } else if (hidden) {
         P18NotifyDismissedIfStillLocked();
     }
@@ -5374,7 +5350,7 @@ static void P18NotifyDismissedIfStillLocked(void) {
 
 - (void)layoutSubviews {
     %orig;
-    if (!P18IsNumericPasscodeLockView(self)) return;
+    if (!P18IsNumericPasscodeLockView(self) || !self.window) return;
     P18StyleStockSubviewsAndBringOverlayFront(self);
     P18PasscodeOverlayView *ov = P18OverlayForLockView(self, NO);
     if (ov) {
@@ -5419,50 +5395,6 @@ static void P18NotifyDismissedIfStillLocked(void) {
     P18PasscodeOverlayView *ov = P18OverlayForLockView(self, NO);
     if (ov) {
         [ov syncFromHostLockViewAnimated:NO];
-    }
-}
-
-%end
-
-%hook SBDeviceLockViewWithKeypad
-
-- (void)didMoveToWindow {
-    %orig;
-    if (self.window) {
-        P18AttachAndActivateOverlayIfNeeded(self);
-    } else {
-        P18NotifyDismissedIfStillLocked();
-    }
-}
-
-- (void)layoutSubviews {
-    %orig;
-    P18StyleStockSubviewsAndBringOverlayFront(self);
-    P18PasscodeOverlayView *ov = P18OverlayForLockView(self, NO);
-    if (ov) {
-        [ov syncStatusTextsFromHost];
-    }
-}
-
-%end
-
-%hook SBDeviceLockViewWithKeypadPhone
-
-- (void)didMoveToWindow {
-    %orig;
-    if (self.window) {
-        P18AttachAndActivateOverlayIfNeeded(self);
-    } else {
-        P18NotifyDismissedIfStillLocked();
-    }
-}
-
-- (void)layoutSubviews {
-    %orig;
-    P18StyleStockSubviewsAndBringOverlayFront(self);
-    P18PasscodeOverlayView *ov = P18OverlayForLockView(self, NO);
-    if (ov) {
-        [ov syncStatusTextsFromHost];
     }
 }
 
