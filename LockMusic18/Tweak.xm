@@ -1319,10 +1319,14 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
 @interface LM18ClockHeaderView : UIView
 @property (nonatomic, strong) UIImageView *padlockView;
 @property (nonatomic, strong) UILabel *dateLabel;
-@property (nonatomic, strong) UILabel *h0Label;
-@property (nonatomic, strong) UILabel *h1Label;
-@property (nonatomic, strong) UILabel *m0Label;
-@property (nonatomic, strong) UILabel *m1Label;
+@property (nonatomic, strong) UIImageView *h0View;
+@property (nonatomic, strong) UIImageView *h1View;
+@property (nonatomic, strong) UIImageView *m0View;
+@property (nonatomic, strong) UIImageView *m1View;
+@property (nonatomic, copy) NSString *h0Text;
+@property (nonatomic, copy) NSString *h1Text;
+@property (nonatomic, copy) NSString *m0Text;
+@property (nonatomic, copy) NSString *m1Text;
 @property (nonatomic, strong) UIView *colonTopDot;
 @property (nonatomic, strong) UIView *colonBotDot;
 - (void)updateClockAndDate;
@@ -1415,15 +1419,46 @@ static NSString *LM18LoadCustomClockFontName(void) {
     return f;
 }
 
-- (UILabel *)makeDigitLabelWithFont:(UIFont *)font shadow:(UIColor *)shadow {
-    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectZero];
-    lbl.backgroundColor = [UIColor clearColor];
-    lbl.textColor = [UIColor colorWithWhite:1.0f alpha:0.97f];
-    lbl.shadowColor = shadow;
-    lbl.shadowOffset = CGSizeMake(0.0f, 1.0f);
-    lbl.textAlignment = NSTextAlignmentCenter;
-    lbl.font = font;
-    return lbl;
+- (UIImageView *)makeDigitImageView {
+    UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectZero];
+    iv.backgroundColor = [UIColor clearColor];
+    iv.contentMode = UIViewContentModeCenter;
+    iv.userInteractionEnabled = NO;
+    return iv;
+}
+
+- (UIImage *)renderFlatSolidDigit:(NSString *)digit font:(UIFont *)font solidColor:(UIColor *)solidColor plumpness:(CGFloat)plumpness boxHeight:(CGFloat)boxH {
+    NSString *s = (digit.length > 0) ? digit : @"0";
+    CGSize tSz = [s sizeWithFont:font];
+    CGFloat imgW = ceilf((float)tSz.width) + 20.0f;
+    CGFloat imgH = MAX(boxH, ceilf((float)tSz.height) + 12.0f);
+    CGSize sz = CGSizeMake(imgW, imgH);
+
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGPoint drawPt = CGPointMake((imgW - tSz.width) * 0.5f, (imgH - tSz.height) * 0.5f);
+
+    // Flatten stroke + fill inside a single opaque transparency layer -> 100% solid flat color, ZERO inner outline!
+    CGContextSetShadowWithColor(ctx, CGSizeMake(0.0f, 1.0f), 1.5f, [UIColor colorWithWhite:0.0f alpha:0.24f].CGColor);
+    CGContextBeginTransparencyLayer(ctx, NULL);
+    UIColor *opaqueColor = [solidColor colorWithAlphaComponent:1.0f];
+    [opaqueColor setFill];
+    [opaqueColor setStroke];
+    if (plumpness > 0.01f) {
+        CGContextSetLineWidth(ctx, plumpness * 5.2f);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetTextDrawingMode(ctx, kCGTextFillStroke);
+        [s drawAtPoint:drawPt withFont:font];
+    } else {
+        CGContextSetTextDrawingMode(ctx, kCGTextFill);
+        [s drawAtPoint:drawPt withFont:font];
+    }
+    CGContextEndTransparencyLayer(ctx);
+
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
 }
 
 - (id)initWithFrame:(CGRect)frame {
@@ -1436,7 +1471,6 @@ static NSString *LM18LoadCustomClockFontName(void) {
         self.padlockView.contentMode = UIViewContentModeCenter;
         [self addSubview:self.padlockView];
 
-        // Native UILabel shadowColor/shadowOffset = zero GPU offscreen pass!
         UIColor *textShadow = [UIColor colorWithWhite:0.0f alpha:0.24f];
 
         self.dateLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -1449,15 +1483,14 @@ static NSString *LM18LoadCustomClockFontName(void) {
         if (!self.dateLabel.font) self.dateLabel.font = [UIFont boldSystemFontOfSize:15.5f];
         [self addSubview:self.dateLabel];
 
-        UIFont *initClockFont = [self clockDigitFontForSize:78.0f];
-        self.h0Label = [self makeDigitLabelWithFont:initClockFont shadow:textShadow];
-        self.h1Label = [self makeDigitLabelWithFont:initClockFont shadow:textShadow];
-        self.m0Label = [self makeDigitLabelWithFont:initClockFont shadow:textShadow];
-        self.m1Label = [self makeDigitLabelWithFont:initClockFont shadow:textShadow];
-        [self addSubview:self.h0Label];
-        [self addSubview:self.h1Label];
-        [self addSubview:self.m0Label];
-        [self addSubview:self.m1Label];
+        self.h0View = [self makeDigitImageView];
+        self.h1View = [self makeDigitImageView];
+        self.m0View = [self makeDigitImageView];
+        self.m1View = [self makeDigitImageView];
+        [self addSubview:self.h0View];
+        [self addSubview:self.h1View];
+        [self addSubview:self.m0View];
+        [self addSubview:self.m1View];
 
         // Crisp circular iOS 18 colon dots (tightly centered like real iOS 18)
         self.colonTopDot = [[UIView alloc] initWithFrame:CGRectZero];
@@ -1485,25 +1518,6 @@ static NSString *LM18LoadCustomClockFontName(void) {
     return MAX(20.0f, rawW - trim + plumpExtra);
 }
 
-- (void)applyDigitText:(NSString *)digit toLabel:(UILabel *)lbl font:(UIFont *)font color:(UIColor *)color {
-    if (!lbl) return;
-    NSString *s = (digit.length > 0) ? digit : @"0";
-    if (gLM18ClockPlumpness > 0.01f && [lbl respondsToSelector:@selector(setAttributedText:)]) {
-        CGFloat strokePct = -(gLM18ClockPlumpness * 6.0f);
-        NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-                               font, NSFontAttributeName,
-                               color, NSForegroundColorAttributeName,
-                               color, NSStrokeColorAttributeName,
-                               [NSNumber numberWithFloat:(float)strokePct], NSStrokeWidthAttributeName,
-                               nil];
-        lbl.attributedText = [[NSAttributedString alloc] initWithString:s attributes:attrs];
-    } else {
-        lbl.font = font;
-        lbl.textColor = color;
-        lbl.text = s;
-    }
-}
-
 - (void)layoutClockDigits {
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
@@ -1512,60 +1526,66 @@ static NSString *LM18LoadCustomClockFontName(void) {
 
     CGFloat fontSize = tall ? 86.0f : 78.0f;
     UIFont *tf = [self clockDigitFontForSize:fontSize];
-    UIColor *clkColor = LM18CurrentClockColor(1.0f);
+    if (!gLM18ClockColor) LM18ReloadUserPreferences();
+    UIColor *solidColor = gLM18ClockColor ? gLM18ClockColor : [UIColor whiteColor];
 
     CGFloat clockY = tall ? 63.0f : 57.0f;
     CGFloat clockH = tall ? 88.0f : 78.0f;
 
-    NSString *d0 = (self.h0Label.text.length > 0) ? self.h0Label.text : @"0";
-    NSString *d1 = (self.h1Label.text.length > 0) ? self.h1Label.text : @"0";
-    NSString *d2 = (self.m0Label.text.length > 0) ? self.m0Label.text : @"0";
-    NSString *d3 = (self.m1Label.text.length > 0) ? self.m1Label.text : @"0";
+    NSString *d0 = (self.h0Text.length > 0) ? self.h0Text : @"0";
+    NSString *d1 = (self.h1Text.length > 0) ? self.h1Text : @"0";
+    NSString *d2 = (self.m0Text.length > 0) ? self.m0Text : @"0";
+    NSString *d3 = (self.m1Text.length > 0) ? self.m1Text : @"0";
 
-    [self applyDigitText:d0 toLabel:self.h0Label font:tf color:clkColor];
-    [self applyDigitText:d1 toLabel:self.h1Label font:tf color:clkColor];
-    [self applyDigitText:d2 toLabel:self.m0Label font:tf color:clkColor];
-    [self applyDigitText:d3 toLabel:self.m1Label font:tf color:clkColor];
+    UIImage *img0 = [self renderFlatSolidDigit:d0 font:tf solidColor:solidColor plumpness:gLM18ClockPlumpness boxHeight:clockH];
+    UIImage *img1 = [self renderFlatSolidDigit:d1 font:tf solidColor:solidColor plumpness:gLM18ClockPlumpness boxHeight:clockH];
+    UIImage *img2 = [self renderFlatSolidDigit:d2 font:tf solidColor:solidColor plumpness:gLM18ClockPlumpness boxHeight:clockH];
+    UIImage *img3 = [self renderFlatSolidDigit:d3 font:tf solidColor:solidColor plumpness:gLM18ClockPlumpness boxHeight:clockH];
+
+    self.h0View.image = img0;
+    self.h1View.image = img1;
+    self.m0View.image = img2;
+    self.m1View.image = img3;
+    self.h0View.alpha = gLM18ClockAlpha;
+    self.h1View.alpha = gLM18ClockAlpha;
+    self.m0View.alpha = gLM18ClockAlpha;
+    self.m1View.alpha = gLM18ClockAlpha;
 
     CGFloat w0 = [self opticalWidthForDigit:d0 font:tf];
     CGFloat w1 = [self opticalWidthForDigit:d1 font:tf];
     CGFloat w2 = [self opticalWidthForDigit:d2 font:tf];
     CGFloat w3 = [self opticalWidthForDigit:d3 font:tf];
-    CGFloat pad = 16.0f;
-    CGFloat raw0 = ceilf((float)[d0 sizeWithFont:tf].width) + pad;
-    CGFloat raw1 = ceilf((float)[d1 sizeWithFont:tf].width) + pad;
-    CGFloat raw2 = ceilf((float)[d2 sizeWithFont:tf].width) + pad;
-    CGFloat raw3 = ceilf((float)[d3 sizeWithFont:tf].width) + pad;
 
     CGFloat colonGap = (tall ? 15.0f : 13.5f) + gLM18ClockPlumpness * 3.5f;
     CGFloat totalW = w0 + w1 + colonGap + w2 + w3;
     CGFloat curX = floorf((float)((w - totalW) * 0.5f));
 
-    // Reset transform before setting frame, then apply subtle horizontal plumpness (never stretches tall!)
-    CGFloat scaleX = 1.0f + gLM18ClockPlumpness * 0.08f;
+    CGFloat scaleX = 1.0f + gLM18ClockPlumpness * 0.07f;
     CGAffineTransform plumpTf = (gLM18ClockPlumpness > 0.01f) ? CGAffineTransformMakeScale(scaleX, 1.0f) : CGAffineTransformIdentity;
 
-    self.h0Label.transform = CGAffineTransformIdentity;
-    self.h0Label.frame = CGRectMake(curX + (w0 - raw0) * 0.5f, clockY, raw0, clockH);
-    self.h0Label.transform = plumpTf;
+    CGFloat midClockY = clockY + clockH * 0.5f;
+
+    self.h0View.transform = CGAffineTransformIdentity;
+    self.h0View.frame = CGRectMake(curX + (w0 - img0.size.width) * 0.5f, midClockY - img0.size.height * 0.5f, img0.size.width, img0.size.height);
+    self.h0View.transform = plumpTf;
     curX += w0;
 
-    self.h1Label.transform = CGAffineTransformIdentity;
-    self.h1Label.frame = CGRectMake(curX + (w1 - raw1) * 0.5f, clockY, raw1, clockH);
-    self.h1Label.transform = plumpTf;
+    self.h1View.transform = CGAffineTransformIdentity;
+    self.h1View.frame = CGRectMake(curX + (w1 - img1.size.width) * 0.5f, midClockY - img1.size.height * 0.5f, img1.size.width, img1.size.height);
+    self.h1View.transform = plumpTf;
     curX += w1;
 
     CGFloat colonCenterX = curX + colonGap * 0.5f;
     curX += colonGap;
 
-    self.m0Label.transform = CGAffineTransformIdentity;
-    self.m0Label.frame = CGRectMake(curX + (w2 - raw2) * 0.5f, clockY, raw2, clockH);
-    self.m0Label.transform = plumpTf;
+    self.m0View.transform = CGAffineTransformIdentity;
+    self.m0View.frame = CGRectMake(curX + (w2 - img2.size.width) * 0.5f, midClockY - img2.size.height * 0.5f, img2.size.width, img2.size.height);
+    self.m0View.transform = plumpTf;
     curX += w2;
 
-    self.m1Label.transform = CGAffineTransformIdentity;
-    self.m1Label.frame = CGRectMake(curX + (w3 - raw3) * 0.5f, clockY, raw3, clockH);
-    self.m1Label.transform = plumpTf;
+    self.m1View.transform = CGAffineTransformIdentity;
+    self.m1View.frame = CGRectMake(curX + (w3 - img3.size.width) * 0.5f, midClockY - img3.size.height * 0.5f, img3.size.width, img3.size.height);
+    self.m1View.transform = plumpTf;
 
     CGFloat dotD = (tall ? 8.2f : 7.6f) + gLM18ClockPlumpness * 2.2f;
     CGFloat midY = clockY + clockH * 0.5f - 2.0f;
@@ -1608,15 +1628,15 @@ static NSString *LM18LoadCustomClockFontName(void) {
     NSString *sM0 = [NSString stringWithFormat:@"%ld", (long)(mn / 10)];
     NSString *sM1 = [NSString stringWithFormat:@"%ld", (long)(mn % 10)];
 
-    BOOL digitsChanged = (![sH0 isEqualToString:self.h0Label.text] ||
-                          ![sH1 isEqualToString:self.h1Label.text] ||
-                          ![sM0 isEqualToString:self.m0Label.text] ||
-                          ![sM1 isEqualToString:self.m1Label.text]);
+    BOOL digitsChanged = (![sH0 isEqualToString:self.h0Text] ||
+                          ![sH1 isEqualToString:self.h1Text] ||
+                          ![sM0 isEqualToString:self.m0Text] ||
+                          ![sM1 isEqualToString:self.m1Text]);
     if (digitsChanged) {
-        self.h0Label.text = sH0;
-        self.h1Label.text = sH1;
-        self.m0Label.text = sM0;
-        self.m1Label.text = sM1;
+        self.h0Text = sH0;
+        self.h1Text = sH1;
+        self.m0Text = sM0;
+        self.m1Text = sM1;
         [self layoutClockDigits];
     }
 

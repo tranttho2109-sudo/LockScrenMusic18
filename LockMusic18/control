@@ -1,6 +1,6 @@
 Package: com.solidglass.lockmusic18
 Name: LockMusic18
-Version: 2.4.3
+Version: 2.4.4
 Architecture: iphoneos-arm
 Description: Complete iOS 18 Lock Screen experience for iOS 6: transparent Status Bar & iOS 18 battery icon, SF Pro clock & date, live battery & Weather.framework widgets, Settings color customization, frosted glass Now Playing card with Expanded Album Art, iOS 18 notifications, blurred circular Passcode keypad, LED Flashlight & Camera buttons, and Home Bar swipe-to-unlock.
 Maintainer: SolidGlass26
