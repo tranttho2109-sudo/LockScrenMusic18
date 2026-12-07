@@ -2749,17 +2749,34 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     UITableView *tv = [self findTableViewInView:bv depth:0];
 
     // 1. If iOS 6 placed the 1st notification in a floating view outside UITableView,
-    //    position it cleanly below "Trung tâm thông báo" instead of over the Clock!
+    //    move its DIRECT container inside bv (never an inner child inside a clipped box!)
+    //    so it stays 100% visible right below "Trung tâm thông báo" / Music Card!
     UIView *floating = [self findFloatingAlertViewInView:bv excludingTable:tv depth:0];
     if (floating && !floating.hidden && CGAffineTransformIsIdentity(floating.transform)) {
-        CGRect ff = floating.frame;
-        if (ff.size.height > 10.0f) {
-            CGFloat targetY = desiredLocalTop;
-            if (fabsf((float)(ff.origin.y - targetY)) > 1.0f || fabsf((float)(ff.size.width - targetBV.size.width)) > 1.0f) {
-                ff.origin.x = 0.0f;
-                ff.origin.y = targetY;
-                ff.size.width = targetBV.size.width;
-                floating.frame = ff;
+        UIView *topFloating = floating;
+        while (topFloating.superview && topFloating.superview != bv) {
+            topFloating = topFloating.superview;
+        }
+        if (topFloating && topFloating != tv && (!tv || ![tv isDescendantOfView:topFloating]) &&
+            CGAffineTransformIsIdentity(topFloating.transform)) {
+            CGFloat floatH = MAX(64.0f, MIN(74.0f, floating.bounds.size.height));
+            CGFloat maxSafeY = MAX(0.0f, targetBV.size.height - floatH);
+            CGFloat targetY = MIN(desiredLocalTop, maxSafeY);
+            topFloating.clipsToBounds = NO;
+            if (fabsf((float)(topFloating.frame.origin.y - targetY)) > 1.0f ||
+                fabsf((float)(topFloating.frame.size.width - targetBV.size.width)) > 1.0f ||
+                fabsf((float)(topFloating.frame.size.height - floatH)) > 1.0f) {
+                topFloating.frame = CGRectMake(0.0f, targetY, targetBV.size.width, floatH);
+            }
+            if (floating != topFloating) {
+                CGRect innerRect = CGRectMake(0.0f, 0.0f, targetBV.size.width, floatH);
+                if (!CGRectEqualToRect(floating.frame, innerRect)) {
+                    floating.frame = innerRect;
+                }
+            }
+            // Hide "Trung tâm thông báo" header only if single floating alert is tucked directly under Music Card
+            if (self.notifHeaderBar && targetY < desiredLocalTop - 8.0f) {
+                self.notifHeaderBar.hidden = YES;
             }
         }
     }
@@ -4907,37 +4924,119 @@ static void LM18CleanStockNotificationChromeInView(UIView *root, UIView *keepCar
     }
 }
 
-static void LM18ClampLabelsInsideWidth(UIView *root, CGFloat maxRightX, int depth) {
-    if (!root || depth > 4) return;
-    CGFloat superH = root.bounds.size.height;
+static void LM18CollectLabelsInView(UIView *root, NSMutableArray *outLabels, int depth) {
+    if (!root || depth > 5) return;
     for (UIView *sub in root.subviews) {
-        if (sub.tag == 180901 || sub.tag == 180902) continue;
+        if (sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.hidden) continue;
         if ([sub isKindOfClass:[UILabel class]]) {
-            CGRect f = sub.frame;
-            BOOL changed = NO;
-            BOOL isRightTimestamp = (f.origin.x > maxRightX * 0.45f);
-            if (f.origin.x + f.size.width > maxRightX) {
-                if (isRightTimestamp) {
-                    CGFloat overflow = (f.origin.x + f.size.width) - maxRightX;
-                    f.origin.x = MAX(0.0f, f.origin.x - overflow);
-                } else {
-                    f.size.width = MAX(40.0f, maxRightX - f.origin.x);
+            [outLabels addObject:sub];
+        } else {
+            LM18CollectLabelsInView(sub, outLabels, depth + 1);
+        }
+    }
+}
+
+static void LM18CenterNotificationContentInCell(UIView *cell) {
+    if (!cell || cell.bounds.size.width < 100.0f || cell.bounds.size.height < 30.0f) return;
+    UIView *card = [cell viewWithTag:180901];
+    if (card && !CGAffineTransformIsIdentity(card.transform)) return;
+
+    CGFloat w = cell.bounds.size.width;
+    CGFloat h = cell.bounds.size.height;
+    CGFloat cardCenterY = h * 0.5f;
+    CGFloat maxRightInCell = w - 18.0f; // 10pt inner right padding inside pill (w - 8)
+
+    NSMutableArray *allLabels = [NSMutableArray array];
+    LM18CollectLabelsInView(cell, allLabels, 0);
+
+    NSMutableArray *leftLabels = [NSMutableArray array];
+    NSMutableArray *rightLabels = [NSMutableArray array];
+    CGFloat rightMinX = maxRightInCell;
+
+    for (UILabel *lbl in allLabels) {
+        if (!lbl.superview || lbl.bounds.size.height < 4.0f) continue;
+        CGRect rInCell = [cell convertRect:lbl.frame fromView:lbl.superview];
+        if (rInCell.origin.x > maxRightInCell * 0.48f) {
+            [rightLabels addObject:lbl];
+        } else if (lbl.text.length > 0) {
+            [leftLabels addObject:lbl];
+        }
+    }
+
+    // 1. Align & vertically center right-side timestamp ("bây giờ" / "1 phút trước") dead-center in card!
+    for (UILabel *lbl in rightLabels) {
+        CGRect f = lbl.frame;
+        CGRect rInCell = [cell convertRect:f fromView:lbl.superview];
+        CGFloat dx = 0.0f;
+        if (rInCell.origin.x + rInCell.size.width > maxRightInCell) {
+            dx = maxRightInCell - (rInCell.origin.x + rInCell.size.width);
+        }
+        CGFloat targetYInCell = floorf((float)(cardCenterY - rInCell.size.height * 0.5f));
+        CGFloat dy = targetYInCell - rInCell.origin.y;
+        if (fabsf((float)dx) > 0.5f || fabsf((float)dy) > 0.5f) {
+            f.origin.x += dx;
+            f.origin.y += dy;
+            lbl.frame = f;
+        }
+        CGRect newR = [cell convertRect:lbl.frame fromView:lbl.superview];
+        if (newR.origin.x < rightMinX) rightMinX = newR.origin.x;
+    }
+
+    // 2. Clamp left text width safely and vertically center the entire left text group (title + message) in card!
+    CGFloat leftLimitX = (rightLabels.count > 0) ? MAX(120.0f, rightMinX - 8.0f) : maxRightInCell;
+    CGFloat minY = 9999.0f;
+    CGFloat maxY = -9999.0f;
+    for (UILabel *lbl in leftLabels) {
+        CGRect f = lbl.frame;
+        CGRect rInCell = [cell convertRect:f fromView:lbl.superview];
+        if (rInCell.origin.x + rInCell.size.width > leftLimitX) {
+            f.size.width = MAX(40.0f, leftLimitX - rInCell.origin.x);
+            lbl.frame = f;
+            rInCell = [cell convertRect:lbl.frame fromView:lbl.superview];
+        }
+        if (rInCell.origin.y < minY) minY = rInCell.origin.y;
+        if (rInCell.origin.y + rInCell.size.height > maxY) maxY = rInCell.origin.y + rInCell.size.height;
+    }
+
+    if (leftLabels.count > 0 && maxY > minY) {
+        CGFloat groupH = maxY - minY;
+        CGFloat desiredMinY = MAX(7.0f, floorf((float)((h - groupH) * 0.5f)));
+        CGFloat shiftY = desiredMinY - minY;
+        if (fabsf((float)shiftY) > 0.5f) {
+            for (UILabel *lbl in leftLabels) {
+                CGRect f = lbl.frame;
+                f.origin.y += shiftY;
+                lbl.frame = f;
+            }
+        }
+    }
+}
+
+static void LM18CenterAppIconsInCell(UIView *root, UIView *cell, int depth) {
+    if (!root || !cell || depth > 4) return;
+    CGFloat h = cell.bounds.size.height;
+    for (UIView *sub in root.subviews) {
+        if (sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.hidden) continue;
+        if ([sub isKindOfClass:[UIImageView class]]) {
+            if (sub.bounds.size.width >= 20.0f && sub.bounds.size.width <= 54.0f &&
+                sub.bounds.size.height >= 20.0f && sub.bounds.size.height <= 54.0f) {
+                CGFloat targetD = 28.0f;
+                CGPoint cellMidInSuper = [sub.superview convertPoint:CGPointMake(0.0f, h * 0.5f) fromView:cell];
+                CGFloat cy = cellMidInSuper.y;
+                CGFloat cx = sub.center.x;
+                CGRect targetF = CGRectMake(floorf((float)(cx - targetD * 0.5f)),
+                                            floorf((float)(cy - targetD * 0.5f)),
+                                            targetD, targetD);
+                if (fabsf((float)(sub.frame.origin.y - targetF.origin.y)) > 0.5f ||
+                    fabsf((float)(sub.frame.size.width - targetD)) > 0.5f) {
+                    sub.frame = targetF;
                 }
-                changed = YES;
+                sub.contentMode = UIViewContentModeScaleAspectFit;
+                sub.layer.cornerRadius = 7.0f;
+                sub.clipsToBounds = YES;
             }
-            // Vertically center right-side timestamp ("bây giờ" / "1 phút trước") inside the plump pill!
-            if (isRightTimestamp && superH >= 32.0f && f.size.height < superH - 6.0f) {
-                CGFloat centeredY = floorf((float)((superH - f.size.height) * 0.5f));
-                if (fabsf((float)(f.origin.y - centeredY)) > 0.5f) {
-                    f.origin.y = centeredY;
-                    changed = YES;
-                }
-            }
-            if (changed) {
-                sub.frame = f;
-            }
-        } else if (depth < 4) {
-            LM18ClampLabelsInsideWidth(sub, maxRightX - sub.frame.origin.x, depth + 1);
+        } else {
+            LM18CenterAppIconsInCell(sub, cell, depth + 1);
         }
     }
 }
@@ -4985,15 +5084,30 @@ static void LM18ClampLabelsInsideWidth(UIView *root, CGFloat maxRightX, int dept
     UIView *delPill = [c viewWithTag:180902];
     CGAffineTransform tf = (fabsf((float)dx) > 0.5f) ? CGAffineTransformMakeTranslation(dx, 0.0f) : CGAffineTransformIdentity;
     // Slide EVERY subview of the cell (card, contentView, timestamp "bây giờ", accessories)
-    // as one solid unit so nothing ever overlaps the red "Xóa" pill!
+    // as one solid unit!
     for (UIView *sub in c.subviews) {
         if (sub == delPill || sub.tag == 180902) continue;
         sub.transform = tf;
     }
+    // Expand the red "Xóa" pill strictly in the gap to the RIGHT of the sliding card's trailing edge
+    // (6pt gap between card & red pill -> ZERO overlap with "bây giờ" at any swipe distance!)
     if (delPill) {
-        CGFloat reveal = MAX(0.0f, MIN(1.0f, (-dx - 16.0f) / 68.0f));
+        CGFloat w = c.bounds.size.width;
+        CGFloat h = c.bounds.size.height;
+        CGFloat cardH = MAX(52.0f, h - 7.0f);
+        CGFloat gap = MAX(0.0f, -dx);
+        CGFloat pillW = MAX(0.0f, gap - 6.0f);
+        CGFloat pillX = (w - 8.0f) - pillW;
+        delPill.clipsToBounds = YES;
+        delPill.frame = CGRectMake(pillX, 3.5f, pillW, cardH);
+        UIView *delLbl = [delPill viewWithTag:180903];
+        if (delLbl) {
+            delLbl.frame = delPill.bounds;
+            delLbl.alpha = MAX(0.0f, MIN(1.0f, (pillW - 26.0f) / 28.0f));
+        }
+        CGFloat reveal = MAX(0.0f, MIN(1.0f, (pillW - 4.0f) / 18.0f));
         delPill.alpha = reveal;
-        delPill.hidden = (reveal <= 0.02f);
+        delPill.hidden = (pillW <= 4.0f);
     }
 }
 
@@ -5107,11 +5221,6 @@ static void LM18StyleNotificationCell(UIView *cell) {
         [cell insertSubview:delPill atIndex:0];
     }
     CGFloat cardH = MAX(52.0f, h - 7.0f);
-    delPill.frame = CGRectMake(w - 8.0f - 76.0f, 3.5f, 76.0f, cardH);
-    UIView *delLblView = [delPill viewWithTag:180903];
-    if (delLblView) {
-        delLblView.frame = delPill.bounds;
-    }
 
     // Plump iOS 18 frosted notification pill card
     UIView *card = [cell viewWithTag:180901];
@@ -5127,6 +5236,7 @@ static void LM18StyleNotificationCell(UIView *cell) {
     }
     if (CGAffineTransformIsIdentity(card.transform)) {
         card.frame = CGRectMake(8.0f, 3.5f, w - 16.0f, cardH);
+        delPill.frame = CGRectMake(w - 8.0f, 3.5f, 0.0f, cardH);
         delPill.hidden = YES;
         delPill.alpha = 0.0f;
         cell.alpha = 1.0f;
@@ -5180,17 +5290,19 @@ static void LM18StyleNotificationCell(UIView *cell) {
             [sub setNeedsDisplay];
         }
     }
-    LM18ClampLabelsInsideWidth(cell, w - 24.0f, 0);
+    LM18CenterAppIconsInCell(cell, cell, 0);
+    LM18CenterNotificationContentInCell(cell);
     LM18EnsureNotifCellGestures(cell);
 
-    // Re-center timestamp & app icon cleanly after inner SBBulletinCellContentViewBase finishes layoutSubviews
+    // Re-center title, message, timestamp & app icon cleanly after inner SBBulletinCellContentViewBase finishes layoutSubviews
     __weak UIView *weakCell = cell;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIView *sc = weakCell;
         if (sc && sc.superview && sc.bounds.size.width >= 100.0f) {
             UIView *keep = [sc viewWithTag:180901];
             LM18CleanStockNotificationChromeInView(sc, keep, 0);
-            LM18ClampLabelsInsideWidth(sc, sc.bounds.size.width - 24.0f, 0);
+            LM18CenterAppIconsInCell(sc, sc, 0);
+            LM18CenterNotificationContentInCell(sc);
         }
     });
 }
