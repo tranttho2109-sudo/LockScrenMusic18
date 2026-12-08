@@ -77,6 +77,9 @@
 - (void)updateChargingView;
 - (void)setShowingChargingView:(BOOL)showing;
 - (void)lockBarUnlocked:(id)lockBar;
+- (id)bulletinView;
+- (id)bulletinController;
+- (void)showBulletinView;
 @end
 
 @interface TPBottomLockBar : UIView
@@ -2622,6 +2625,13 @@ static SBAwayBulletinListController *LM18ResolveAwayBulletinListController(SBAwa
         }
     }
     if (awayView) {
+        if ([awayView respondsToSelector:@selector(bulletinController)]) {
+            id bc = [awayView bulletinController];
+            if (bc) {
+                gLM18BulletinListController = (SBAwayBulletinListController *)bc;
+                return gLM18BulletinListController;
+            }
+        }
         @try {
             id bc = [awayView valueForKey:@"_bulletinController"];
             if (bc) {
@@ -3563,6 +3573,14 @@ static UIImage *LM18ClearXIconImage(void) {
             [ss restorePersistentBulletinsIfNeeded];
         }
     });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LM18LockController *ss = weakSelf;
+        if (ss && ss.awayView && ss.isScreenAwake && !gLM18ScreenWasFullyOff &&
+            (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt >= 0.40) &&
+            !ss.passcodeActive && ![ss isUnlockSuppressed]) {
+            [ss restorePersistentBulletinsIfNeeded];
+        }
+    });
 }
 
 - (void)restorePersistentBulletinsIfNeeded {
@@ -3624,13 +3642,41 @@ static UIImage *LM18ClearXIconImage(void) {
     gLM18ReplayingPersistent = NO;
     [UIView setAnimationsEnabled:prevAnims];
 
-    if (addedAny) {
+    // Ensure SBAwayView actually shows SBAwayBulletinListView immediately on Wake #1
+    // (on iOS 6, a freshly-created SBAwayView keeps bulletinView hidden/detached until showBulletinView runs!)
+    BOOL hasItemsNow = (addedAny || existingKeys.count > 0);
+    if (hasItemsNow) {
         self.userHasScrolledNotifs = NO;
         self.notifScrollOffset = 0.0f;
+        if ([self.awayView respondsToSelector:@selector(showBulletinView)]) {
+            @try {
+                [self.awayView showBulletinView];
+            } @catch (NSException *e) {
+            }
+        }
         UIView *bv = [self bulletinListViewInAwayView:self.awayView];
+        if (!bv && [self.awayView respondsToSelector:@selector(bulletinView)]) {
+            id v = [self.awayView bulletinView];
+            if ([v isKindOfClass:[UIView class]]) bv = (UIView *)v;
+        }
+        if (!bv && [blc respondsToSelector:@selector(view)]) {
+            id v = [blc view];
+            if ([v isKindOfClass:[UIView class]]) bv = (UIView *)v;
+        }
+        if (!bv) {
+            @try {
+                id v = [blc valueForKey:@"_view"];
+                if ([v isKindOfClass:[UIView class]]) bv = (UIView *)v;
+            } @catch (NSException *e) {
+            }
+        }
         if (bv) {
+            if (bv.superview != self.awayView) {
+                [self.awayView addSubview:bv];
+            }
             bv.hidden = NO;
             bv.alpha = 1.0f;
+            bv.userInteractionEnabled = !self.isExpanded;
             UITableView *tv = [self findTableViewInView:bv depth:0];
             if (tv) [tv reloadData];
         }
