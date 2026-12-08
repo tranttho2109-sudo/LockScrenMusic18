@@ -106,18 +106,6 @@
 @end
 
 @interface SBAwayBulletinListView : UIView
-- (int)viewStyle;
-- (void)setViewStyle:(int)style;
-- (void)setViewStyle:(int)style withFloatingAlert:(BOOL)floating;
-@end
-
-@interface SBAwayListItemCell : UITableViewCell
-@end
-
-@interface SBAwayBulletinCell : SBAwayListItemCell
-@end
-
-@interface SBAwayBulletinFloatingCell : SBAwayBulletinCell
 @end
 
 @interface UIStatusBarBackgroundView : UIView
@@ -136,18 +124,9 @@
 @end
 
 @interface SBAwayBulletinListController : NSObject
-- (SBAwayBulletinListView *)view;
-- (int)viewStyle;
-- (void)setViewStyle:(int)style;
-- (void)_setViewStyle:(int)style;
-- (void)_killFloatingAlert;
-- (void)clearFloatingAlert;
 - (id)unlockActionContext;
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
-- (void)observer:(id)observer removeBulletin:(id)bulletin;
 - (void)observer:(id)observer modifyBulletin:(id)bulletin;
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath;
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath;
 @end
 
 @interface LM18BulletinItemStub : NSObject
@@ -163,35 +142,48 @@
 - (NSString *)recordID;
 - (NSString *)publisherBulletinID;
 - (NSString *)title;
+- (NSString *)subtitle;
 - (NSString *)message;
+- (NSDate *)date;
+- (NSDate *)recencyDate;
+- (NSDate *)lastInterruptDate;
 @end
 
 @interface SBBulletinListController : NSObject
++ (id)sharedInstance;
++ (id)sharedInstanceIfExists;
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
 - (void)observer:(id)observer removeBulletin:(id)bulletin;
 - (void)observer:(id)observer modifyBulletin:(id)bulletin;
+@end
+
+@interface UIImage (LM18AppIconPrivate)
++ (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bundleIdentifier format:(int)format scale:(CGFloat)scale;
+@end
+
+@interface LM18SBIconStub : NSObject
+- (UIImage *)getIconImage:(int)format;
+@end
+
+@interface LM18SBIconModelStub : NSObject
+- (id)applicationIconForDisplayIdentifier:(NSString *)displayIdentifier;
+@end
+
+@interface LM18SBIconControllerStub : NSObject
++ (id)sharedInstance;
+- (id)model;
+@end
+
+@interface LM18SBApplicationDisplayStub : NSObject
+- (NSString *)displayName;
 @end
 
 @interface LM18BBObserverStub : NSObject
 - (void)clearBulletins:(NSSet *)bulletins inSection:(NSString *)sectionID;
 @end
 
-@interface SBBulletinSoundController : NSObject
-- (BOOL)_shouldHonorPlaySoundRequestForBulletin:(id)bulletin;
-- (BOOL)playSoundForBulletin:(id)bulletin;
-@end
-
 @interface SBAlertItemsController : NSObject
 - (void)activateAlertItem:(id)item;
-@end
-
-@interface SBBacklightController : NSObject
-+ (id)sharedInstance;
-+ (id)sharedInstanceIfExists;
-- (BOOL)screenIsOn;
-- (float)backlightFactor;
-- (void)turnOnScreenFullyWithBacklightSource:(int)source;
-- (void)_animateBacklightToFactor:(float)factor duration:(double)duration source:(int)source silently:(BOOL)silently completion:(id)completion;
 @end
 
 @interface SBAwayController : NSObject
@@ -2453,22 +2445,265 @@ static NSString *LM18LoadCustomClockFontName(void) {
 // ============================================================================
 // Full iOS 18 Lock Screen Coordinator (Singleton in SpringBoard)
 // ============================================================================
-@interface LM18LockController : NSObject <LM18NowPlayingCardDelegate, UIGestureRecognizerDelegate>
+// Pure iOS 18 Notification Center Card Cell (60fps, Zero Stock iOS 6 Quirks!)
+// ============================================================================
+@class LM18NotifCardCell;
+
+@protocol LM18NotifCardCellDelegate <NSObject>
+- (void)notifCardCellDidTap:(LM18NotifCardCell *)cell;
+- (void)notifCardCellDidRequestDelete:(LM18NotifCardCell *)cell;
+@end
+
+@interface LM18NotifCardCell : UITableViewCell <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) id<LM18NotifCardCellDelegate> cellDelegate;
+@property (nonatomic, strong) UIView *cardContainer;
+@property (nonatomic, strong) UIImageView *appIconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *bodyLabel;
+@property (nonatomic, strong) UILabel *timeLabel;
+@property (nonatomic, strong) UIView *delPill;
+@property (nonatomic, strong) UILabel *delLabel;
+@property (nonatomic, strong) UIPanGestureRecognizer *swipePan;
+@property (nonatomic, strong) UITapGestureRecognizer *tapGR;
+@property (nonatomic, assign) BOOL isSliding;
+- (void)configureWithTitle:(NSString *)title body:(NSString *)body timeText:(NSString *)timeText icon:(UIImage *)icon;
+- (void)resetSlideVisuals;
+@end
+
+@implementation LM18NotifCardCell
+
+- (id)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.contentView.backgroundColor = [UIColor clearColor];
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.clipsToBounds = YES;
+
+        // Red iOS 18 "Xóa" pill (expands strictly in the 6pt gap to the RIGHT of the sliding card!)
+        self.delPill = [[UIView alloc] initWithFrame:CGRectZero];
+        self.delPill.backgroundColor = [UIColor colorWithRed:1.0f green:0.23f blue:0.19f alpha:0.94f];
+        self.delPill.layer.cornerRadius = 19.0f;
+        self.delPill.clipsToBounds = YES;
+        self.delPill.alpha = 0.0f;
+        self.delPill.hidden = YES;
+        self.delPill.userInteractionEnabled = NO;
+        [self.contentView addSubview:self.delPill];
+
+        self.delLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.delLabel.backgroundColor = [UIColor clearColor];
+        self.delLabel.textColor = [UIColor whiteColor];
+        self.delLabel.textAlignment = NSTextAlignmentCenter;
+        self.delLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:13.5f];
+        if (!self.delLabel.font) self.delLabel.font = [UIFont boldSystemFontOfSize:13.5f];
+        self.delLabel.text = LM18IsVietnamese() ? @"X\u00f3a" : @"Clear";
+        [self.delPill addSubview:self.delLabel];
+
+        // Plump frosted glass card container (holds icon + title + body + timestamp as 1 solid unit!)
+        self.cardContainer = [[UIView alloc] initWithFrame:CGRectZero];
+        self.cardContainer.backgroundColor = [UIColor colorWithRed:0.09f green:0.09f blue:0.12f alpha:0.72f];
+        self.cardContainer.layer.cornerRadius = 19.0f;
+        self.cardContainer.layer.borderWidth = 0.5f;
+        self.cardContainer.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.22f].CGColor;
+        self.cardContainer.clipsToBounds = YES;
+        [self.contentView addSubview:self.cardContainer];
+
+        self.appIconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        self.appIconView.contentMode = UIViewContentModeScaleAspectFill;
+        self.appIconView.layer.cornerRadius = 8.0f;
+        self.appIconView.clipsToBounds = YES;
+        [self.cardContainer addSubview:self.appIconView];
+
+        self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.titleLabel.backgroundColor = [UIColor clearColor];
+        self.titleLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.98f];
+        self.titleLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:14.5f];
+        if (!self.titleLabel.font) self.titleLabel.font = [UIFont boldSystemFontOfSize:14.5f];
+        self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self.cardContainer addSubview:self.titleLabel];
+
+        self.bodyLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.bodyLabel.backgroundColor = [UIColor clearColor];
+        self.bodyLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.88f];
+        self.bodyLabel.font = [UIFont fontWithName:@"HelveticaNeue" size:13.0f];
+        if (!self.bodyLabel.font) self.bodyLabel.font = [UIFont systemFontOfSize:13.0f];
+        self.bodyLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self.cardContainer addSubview:self.bodyLabel];
+
+        self.timeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.timeLabel.backgroundColor = [UIColor clearColor];
+        self.timeLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.74f];
+        self.timeLabel.textAlignment = NSTextAlignmentRight;
+        self.timeLabel.font = [UIFont fontWithName:@"HelveticaNeue" size:12.0f];
+        if (!self.timeLabel.font) self.timeLabel.font = [UIFont systemFontOfSize:12.0f];
+        [self.cardContainer addSubview:self.timeLabel];
+
+        self.swipePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onSwipePan:)];
+        self.swipePan.delegate = self;
+        self.swipePan.cancelsTouchesInView = YES;
+        [self.contentView addGestureRecognizer:self.swipePan];
+
+        self.tapGR = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onTap:)];
+        self.tapGR.delegate = self;
+        self.tapGR.cancelsTouchesInView = NO;
+        [self.tapGR requireGestureRecognizerToFail:self.swipePan];
+        [self.contentView addGestureRecognizer:self.tapGR];
+    }
+    return self;
+}
+
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.isSliding = NO;
+    [self resetSlideVisuals];
+}
+
+- (void)resetSlideVisuals {
+    self.cardContainer.transform = CGAffineTransformIdentity;
+    self.cardContainer.alpha = 1.0f;
+    self.alpha = 1.0f;
+    self.delPill.hidden = YES;
+    self.delPill.alpha = 0.0f;
+}
+
+- (void)configureWithTitle:(NSString *)title body:(NSString *)body timeText:(NSString *)timeText icon:(UIImage *)icon {
+    self.titleLabel.text = (title.length > 0) ? title : @"";
+    self.bodyLabel.text = (body.length > 0) ? body : @"";
+    self.bodyLabel.hidden = (body.length == 0);
+    self.timeLabel.text = (timeText.length > 0) ? timeText : @"";
+    self.appIconView.image = icon;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.isSliding) return;
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat h = self.contentView.bounds.size.height;
+    CGFloat cardH = MAX(52.0f, h - 8.0f);
+    CGFloat cardW = MAX(100.0f, w - 20.0f);
+    self.cardContainer.frame = CGRectMake(10.0f, 4.0f, cardW, cardH);
+
+    CGFloat iconD = 32.0f;
+    CGFloat iconY = floorf((float)((cardH - iconD) * 0.5f));
+    self.appIconView.frame = CGRectMake(12.0f, iconY, iconD, iconD);
+
+    CGFloat timeW = 76.0f;
+    CGFloat textX = 54.0f;
+    BOOL hasBody = (self.bodyLabel.text.length > 0);
+    if (hasBody) {
+        CGFloat groupTop = floorf((float)((cardH - 36.0f) * 0.5f));
+        self.titleLabel.frame = CGRectMake(textX, groupTop, MAX(40.0f, cardW - textX - timeW - 14.0f), 18.0f);
+        self.timeLabel.frame = CGRectMake(cardW - 12.0f - timeW, groupTop + 1.0f, timeW, 16.0f);
+        self.bodyLabel.frame = CGRectMake(textX, groupTop + 19.0f, MAX(40.0f, cardW - textX - 12.0f), 17.0f);
+    } else {
+        CGFloat midY = floorf((float)((cardH - 18.0f) * 0.5f));
+        self.titleLabel.frame = CGRectMake(textX, midY, MAX(40.0f, cardW - textX - timeW - 14.0f), 18.0f);
+        self.timeLabel.frame = CGRectMake(cardW - 12.0f - timeW, midY + 1.0f, timeW, 16.0f);
+        self.bodyLabel.frame = CGRectZero;
+    }
+
+    self.delPill.frame = CGRectMake(w - 10.0f, 4.0f, 0.0f, cardH);
+    self.delLabel.frame = self.delPill.bounds;
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gr {
+    if (gr == self.swipePan) {
+        CGPoint vel = [self.swipePan velocityInView:self.contentView];
+        return (vel.x < -12.0f && fabsf((float)vel.x) > fabsf((float)vel.y) * 1.35f);
+    }
+    return YES;
+}
+
+- (void)applySlideX:(CGFloat)dx {
+    CGFloat w = self.contentView.bounds.size.width;
+    CGFloat h = self.contentView.bounds.size.height;
+    CGFloat cardH = MAX(52.0f, h - 8.0f);
+    self.cardContainer.transform = (fabsf((float)dx) > 0.5f)
+        ? CGAffineTransformMakeTranslation(dx, 0.0f) : CGAffineTransformIdentity;
+
+    CGFloat gap = MAX(0.0f, -dx);
+    CGFloat pillW = MAX(0.0f, gap - 6.0f);
+    CGFloat pillX = (w - 10.0f) - pillW;
+    self.delPill.frame = CGRectMake(pillX, 4.0f, pillW, cardH);
+    self.delLabel.frame = self.delPill.bounds;
+    self.delLabel.alpha = MAX(0.0f, MIN(1.0f, (pillW - 26.0f) / 28.0f));
+    self.delPill.alpha = MAX(0.0f, MIN(1.0f, (pillW - 4.0f) / 18.0f));
+    self.delPill.hidden = (pillW <= 4.0f);
+}
+
+- (void)onTap:(UITapGestureRecognizer *)tap {
+    if (tap.state != UIGestureRecognizerStateEnded) return;
+    LM18RestartLockScreenDimTimer();
+    [UIView animateWithDuration:0.08 animations:^{
+        self.cardContainer.transform = CGAffineTransformMakeScale(0.97f, 0.97f);
+    } completion:^(BOOL finished) {
+        self.cardContainer.transform = CGAffineTransformIdentity;
+        if (self.cellDelegate) [self.cellDelegate notifCardCellDidTap:self];
+    }];
+}
+
+- (void)onSwipePan:(UIPanGestureRecognizer *)pan {
+    CGPoint tr = [pan translationInView:self.contentView];
+    CGPoint vel = [pan velocityInView:self.contentView];
+    CGFloat w = MAX(280.0f, self.contentView.bounds.size.width);
+
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        LM18RestartLockScreenDimTimer();
+        self.isSliding = YES;
+        return;
+    }
+    if (pan.state == UIGestureRecognizerStateChanged) {
+        self.isSliding = YES;
+        [self applySlideX:MIN(0.0f, tr.x)];
+        return;
+    }
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        CGFloat dx = MIN(0.0f, tr.x);
+        BOOL shouldDelete = (pan.state == UIGestureRecognizerStateEnded) &&
+                            (dx <= -84.0f || (vel.x <= -500.0f && dx <= -38.0f));
+        if (shouldDelete) {
+            self.isSliding = YES;
+            LM18GentleUnlockAnimate(0.48, ^{
+                [self applySlideX:-w];
+                self.alpha = 0.0f;
+            }, ^(BOOL finished) {
+                self.isSliding = NO;
+                if (self.cellDelegate) {
+                    [self.cellDelegate notifCardCellDidRequestDelete:self];
+                } else {
+                    [self resetSlideVisuals];
+                }
+            });
+        } else {
+            self.isSliding = YES;
+            LM18GentleUnlockAnimate(0.42, ^{
+                [self applySlideX:0.0f];
+            }, ^(BOOL finished) {
+                self.isSliding = NO;
+            });
+        }
+    }
+}
+
+@end
+
+// ============================================================================
+// Full iOS 18 Lock Screen Coordinator (Singleton in SpringBoard)
+// ============================================================================
+@interface LM18LockController : NSObject <LM18NowPlayingCardDelegate, UIGestureRecognizerDelegate, UITableViewDataSource, UITableViewDelegate, LM18NotifCardCellDelegate>
 @property (nonatomic, weak) SBAwayView *awayView;
 // Single lightweight container for 60fps swipe-up curtain animation
 @property (nonatomic, strong) LM18PassThroughContainer *lockContainer;
+@property (nonatomic, strong) UITableView *notifTableView;
 @property (nonatomic, strong) LM18ClockHeaderView *clockHeaderView;
 @property (nonatomic, strong) LM18WidgetsRowView *widgetsRowView;
 @property (nonatomic, strong) LM18NowPlayingCardView *cardView;
 @property (nonatomic, strong) LM18PassThroughContainer *notifHeaderBar;
 @property (nonatomic, strong) UILabel *notifHeaderLabel;
 @property (nonatomic, strong) UIButton *notifClearButton;
-@property (nonatomic, strong) UITableView *observedBulletinTable;
 @property (nonatomic, assign) CGFloat notifScrollOffset;
-@property (nonatomic, assign) CGFloat bulletinRestOffsetY;
-@property (nonatomic, assign) BOOL inBulletinOrigLayout;
-@property (nonatomic, assign) BOOL isEnforcingBulletinLayout;
-@property (nonatomic, assign) BOOL userHasScrolledNotifs;
+@property (nonatomic, assign) CGFloat notifRestOffsetY;
 @property (nonatomic, assign) BOOL isNotifScrollRasterized;
 @property (nonatomic, strong) NSTimer *notifScrollIdleTimer;
 @property (nonatomic, strong) UIButton *flashlightButton;
@@ -2501,6 +2736,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, copy) NSString *currentTrackTitle;
 @property (nonatomic, strong) UIImage *cachedArtwork;
 @property (nonatomic, strong) UIImage *cachedArtBlur;
+@property (nonatomic, copy) NSString *pendingLaunchBundleID;
 @property (nonatomic, assign) BOOL observersRegistered;
 + (LM18LockController *)sharedController;
 - (BOOL)isUnlockSuppressed;
@@ -2512,30 +2748,24 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)handleUnlockCancelled;
 - (void)handleUnlocked;
 - (void)handleDoubleTapHomeOnLockScreen;
-- (void)handleBulletinLayoutChanged;
+- (void)handleNotificationsDataChanged:(BOOL)isNewIncoming;
 - (void)handleNewNotificationOrAlert;
 - (void)refreshNowPlayingAnimated:(BOOL)animated;
 - (void)hideStockClutterInAwayView:(SBAwayView *)awayView;
 - (BOOL)isStockClutterView:(UIView *)view;
 - (BOOL)isPasscodeView:(UIView *)view;
-- (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame;
 - (void)reloadThemePreferences;
 - (void)syncClockAndWidgetsNow;
-- (void)openNotificationForCell:(UIView *)cell;
-- (void)deleteNotificationForCell:(UIView *)cell;
 - (void)clearAllNotifications;
-- (UIView *)bulletinListViewInAwayView:(SBAwayView *)awayView;
-- (void)enforceBulletinTableLayoutInView:(UIView *)bv;
 - (void)setNotifScrollPerformanceMode:(BOOL)active;
 @end
 
 static __weak SBAwayBulletinListController *gLM18BulletinListController = nil;
-static NSMutableArray *gLM18PersistentBulletins = nil;
-static BOOL gLM18ReplayingPersistent = NO;
-static BOOL gLM18UserExplicitlyRemoving = NO;
+static __weak SBBulletinListController *gLM18NCController = nil;
+static NSMutableArray *gLM18UnreadNotifs = nil;
+static NSMutableDictionary *gLM18AppIconCache = nil;
+static BOOL gLM18BootstrappedFromNC = NO;
 static BOOL gLM18OpeningNotification = NO;
-static BOOL gLM18ScreenWasFullyOff = NO;
-static CFAbsoluteTime gLM18LockInitiatedAt = 0.0;
 
 static NSString *LM18BulletinKey(id b) {
     if (!b) return nil;
@@ -2557,91 +2787,304 @@ static NSString *LM18BulletinKey(id b) {
     return [NSString stringWithFormat:@"%p", b];
 }
 
-static void LM18StorePersistentBulletin(id b, unsigned feed, BOOL updateOnlyIfExists) {
-    if (!b) return;
-    NSString *key = LM18BulletinKey(b);
-    if (key.length == 0) return;
-    if (!gLM18PersistentBulletins) {
-        gLM18PersistentBulletins = [[NSMutableArray alloc] init];
+static NSString *LM18BulletinSectionID(id b) {
+    if (!b) return nil;
+    NSString *secID = nil;
+    @try {
+        if ([b respondsToSelector:@selector(sectionID)]) secID = [(LM18BulletinStub *)b sectionID];
+        if (secID.length == 0 && [b respondsToSelector:@selector(section)]) secID = [(LM18BulletinStub *)b section];
+    } @catch (NSException *e) {
     }
-    for (NSUInteger i = 0; i < gLM18PersistentBulletins.count; i++) {
-        NSDictionary *entry = [gLM18PersistentBulletins objectAtIndex:i];
-        NSString *ek = [entry objectForKey:@"key"];
-        if ([ek isEqualToString:key]) {
-            NSNumber *oldFeed = [entry objectForKey:@"feed"];
-            unsigned keepFeed = (feed != 0) ? feed : (oldFeed ? [oldFeed unsignedIntValue] : 8);
-            NSDictionary *updated = [NSDictionary dictionaryWithObjectsAndKeys:
-                                     key, @"key",
-                                     b, @"bulletin",
-                                     [NSNumber numberWithUnsignedInt:keepFeed], @"feed",
-                                     nil];
-            [gLM18PersistentBulletins replaceObjectAtIndex:i withObject:updated];
-            return;
+    return ([secID isKindOfClass:[NSString class]] && secID.length > 0) ? secID : nil;
+}
+
+static BOOL LM18IsRealUserBulletin(id b) {
+    if (!b) return NO;
+    NSString *secID = LM18BulletinSectionID(b);
+    if (secID.length == 0) return NO;
+    if ([secID rangeOfString:@"WeeApp" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [secID rangeOfString:@"weathernotifications" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [secID rangeOfString:@"ShareWidget" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [secID rangeOfString:@"SocialWidget" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+        [secID isEqualToString:@"com.apple.stocks"]) {
+        return NO;
+    }
+    NSString *t = nil;
+    NSString *m = nil;
+    NSString *st = nil;
+    @try {
+        if ([b respondsToSelector:@selector(title)]) t = [(LM18BulletinStub *)b title];
+        if ([b respondsToSelector:@selector(message)]) m = [(LM18BulletinStub *)b message];
+        if ([b respondsToSelector:@selector(subtitle)]) st = [(LM18BulletinStub *)b subtitle];
+    } @catch (NSException *e) {
+    }
+    return (t.length > 0 || m.length > 0 || st.length > 0);
+}
+
+static NSString *LM18AppDisplayNameForSectionID(NSString *secID) {
+    if (secID.length == 0) return @"";
+    @try {
+        Class appCtrlCls = NSClassFromString(@"SBApplicationController");
+        if (appCtrlCls && [appCtrlCls respondsToSelector:@selector(sharedInstance)]) {
+            id app = [[appCtrlCls sharedInstance] applicationWithDisplayIdentifier:secID];
+            if (app && [app respondsToSelector:@selector(displayName)]) {
+                NSString *dn = [(LM18SBApplicationDisplayStub *)app displayName];
+                if ([dn isKindOfClass:[NSString class]] && dn.length > 0) return dn;
+            }
+        }
+    } @catch (NSException *e) {
+    }
+    NSArray *parts = [secID componentsSeparatedByString:@"."];
+    NSString *last = (parts.count > 0) ? [parts lastObject] : secID;
+    return [last capitalizedString];
+}
+
+static UIImage *LM18FallbackBadgeIcon(NSString *label) {
+    CGSize sz = CGSizeMake(32.0f, 32.0f);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0.0f, 0.0f, 32.0f, 32.0f) cornerRadius:8.0f];
+    [[UIColor colorWithRed:0.24f green:0.52f blue:0.96f alpha:1.0f] setFill];
+    [bp fill];
+    NSString *ch = (label.length > 0) ? [[label substringToIndex:1] uppercaseString] : @"!";
+    UIFont *f = [UIFont boldSystemFontOfSize:17.0f];
+    CGSize ts = [ch sizeWithFont:f];
+    [[UIColor whiteColor] setFill];
+    [ch drawAtPoint:CGPointMake(floorf((float)((32.0f - ts.width) * 0.5f)), floorf((float)((32.0f - ts.height) * 0.5f))) withFont:f];
+    (void)ctx;
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+static UIImage *LM18AppIconForSectionID(NSString *secID, NSString *fallbackName) {
+    if (secID.length == 0) return LM18FallbackBadgeIcon(fallbackName);
+    if (!gLM18AppIconCache) gLM18AppIconCache = [[NSMutableDictionary alloc] init];
+    UIImage *cached = [gLM18AppIconCache objectForKey:secID];
+    if (cached) return cached;
+
+    UIImage *icon = nil;
+    @try {
+        if ([UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
+            icon = [UIImage _applicationIconImageForBundleIdentifier:secID format:0 scale:[UIScreen mainScreen].scale];
+        }
+    } @catch (NSException *e) {
+    }
+    if (!icon) {
+        @try {
+            Class icCls = NSClassFromString(@"SBIconController");
+            if (icCls && [icCls respondsToSelector:@selector(sharedInstance)]) {
+                id ic = [icCls sharedInstance];
+                id model = (ic && [ic respondsToSelector:@selector(model)]) ? [(LM18SBIconControllerStub *)ic model] : nil;
+                id sbIcon = (model && [model respondsToSelector:@selector(applicationIconForDisplayIdentifier:)])
+                    ? [(LM18SBIconModelStub *)model applicationIconForDisplayIdentifier:secID] : nil;
+                if (sbIcon && [sbIcon respondsToSelector:@selector(getIconImage:)]) {
+                    icon = [(LM18SBIconStub *)sbIcon getIconImage:2];
+                    if (!icon) icon = [(LM18SBIconStub *)sbIcon getIconImage:1];
+                }
+            }
+        } @catch (NSException *e) {
         }
     }
-    if (updateOnlyIfExists) return;
-    unsigned useFeed = (feed != 0) ? feed : 8;
+    if (!icon) {
+        icon = LM18FallbackBadgeIcon(fallbackName.length > 0 ? fallbackName : secID);
+    }
+    if (icon) {
+        [gLM18AppIconCache setObject:icon forKey:secID];
+    }
+    return icon;
+}
+
+static NSString *LM18RelativeTimeString(NSDate *date) {
+    if (!date) return LM18IsVietnamese() ? @"b\u00e2y gi\u1edd" : @"now";
+    NSTimeInterval dt = [[NSDate date] timeIntervalSinceDate:date];
+    if (dt < 60.0) {
+        return LM18IsVietnamese() ? @"b\u00e2y gi\u1edd" : @"now";
+    }
+    if (dt < 3600.0) {
+        int mins = (int)(dt / 60.0);
+        return LM18IsVietnamese()
+            ? [NSString stringWithFormat:@"%d ph\u00fat tr\u01b0\u1edbc", mins]
+            : [NSString stringWithFormat:@"%dm ago", mins];
+    }
+    NSCalendar *cal = [NSCalendar currentCalendar];
+    NSDateComponents *nowC = [cal components:(NSYearCalendarUnit | NSMonthCalendarUnit | NSDayCalendarUnit) fromDate:[NSDate date]];
+    NSDateComponents *dC = [cal components:(NSYearCalendarUnit | NSMonthCalendarUnit | NSDayCalendarUnit | NSHourCalendarUnit | NSMinuteCalendarUnit) fromDate:date];
+    if (nowC.year == dC.year && nowC.month == dC.month && nowC.day == dC.day) {
+        return [NSString stringWithFormat:@"%02d:%02d", (int)dC.hour, (int)dC.minute];
+    }
+    if (dt < 172800.0) {
+        return LM18IsVietnamese() ? @"H\u00f4m qua" : @"Yesterday";
+    }
+    return [NSString stringWithFormat:@"%02d/%02d", (int)dC.day, (int)dC.month];
+}
+
+static NSDate *LM18DateFromBulletin(id b) {
+    NSDate *d = nil;
+    @try {
+        if ([b respondsToSelector:@selector(date)]) {
+            id obj = [(LM18BulletinStub *)b date];
+            if ([obj isKindOfClass:[NSDate class]]) d = (NSDate *)obj;
+        }
+        if (!d && [b respondsToSelector:@selector(recencyDate)]) {
+            id obj = [(LM18BulletinStub *)b recencyDate];
+            if ([obj isKindOfClass:[NSDate class]]) d = (NSDate *)obj;
+        }
+        if (!d && [b respondsToSelector:@selector(lastInterruptDate)]) {
+            id obj = [(LM18BulletinStub *)b lastInterruptDate];
+            if ([obj isKindOfClass:[NSDate class]]) d = (NSDate *)obj;
+        }
+    } @catch (NSException *e) {
+    }
+    return d ? d : [NSDate date];
+}
+
+static BOOL LM18UpsertUnreadBulletin(id b, BOOL insertAtTop) {
+    if (!LM18IsRealUserBulletin(b)) return NO;
+    NSString *key = LM18BulletinKey(b);
+    NSString *secID = LM18BulletinSectionID(b);
+    if (key.length == 0 || secID.length == 0) return NO;
+    if (!gLM18UnreadNotifs) gLM18UnreadNotifs = [[NSMutableArray alloc] init];
+
+    NSString *rawTitle = nil;
+    NSString *rawSub = nil;
+    NSString *rawMsg = nil;
+    @try {
+        if ([b respondsToSelector:@selector(title)]) rawTitle = [(LM18BulletinStub *)b title];
+        if ([b respondsToSelector:@selector(subtitle)]) rawSub = [(LM18BulletinStub *)b subtitle];
+        if ([b respondsToSelector:@selector(message)]) rawMsg = [(LM18BulletinStub *)b message];
+    } @catch (NSException *e) {
+    }
+    NSString *appName = LM18AppDisplayNameForSectionID(secID);
+    NSString *headline = (rawTitle.length > 0) ? rawTitle : appName;
+    NSString *body = @"";
+    if (rawSub.length > 0 && rawMsg.length > 0) {
+        body = [NSString stringWithFormat:@"%@: %@", rawSub, rawMsg];
+    } else if (rawMsg.length > 0) {
+        body = rawMsg;
+    } else if (rawSub.length > 0) {
+        body = rawSub;
+    }
+    NSDate *date = LM18DateFromBulletin(b);
+
     NSDictionary *entry = [NSDictionary dictionaryWithObjectsAndKeys:
                            key, @"key",
+                           secID, @"sectionID",
+                           headline ? headline : @"", @"title",
+                           body ? body : @"", @"body",
+                           date, @"date",
                            b, @"bulletin",
-                           [NSNumber numberWithUnsignedInt:useFeed], @"feed",
                            nil];
-    [gLM18PersistentBulletins addObject:entry];
-    while (gLM18PersistentBulletins.count > 40) {
-        [gLM18PersistentBulletins removeObjectAtIndex:0];
+
+    for (NSUInteger i = 0; i < gLM18UnreadNotifs.count; i++) {
+        NSDictionary *cur = [gLM18UnreadNotifs objectAtIndex:i];
+        if ([[cur objectForKey:@"key"] isEqualToString:key]) {
+            [gLM18UnreadNotifs replaceObjectAtIndex:i withObject:entry];
+            return NO; // modified existing
+        }
     }
+    if (insertAtTop) {
+        [gLM18UnreadNotifs insertObject:entry atIndex:0];
+    } else {
+        [gLM18UnreadNotifs addObject:entry];
+    }
+    while (gLM18UnreadNotifs.count > 40) {
+        [gLM18UnreadNotifs removeLastObject];
+    }
+    return YES;
 }
 
-static void LM18RemovePersistentBulletin(id b) {
-    if (!b || !gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
+static BOOL LM18RemoveUnreadBulletinObj(id b) {
+    if (!b || !gLM18UnreadNotifs || gLM18UnreadNotifs.count == 0) return NO;
     NSString *key = LM18BulletinKey(b);
-    for (NSInteger i = (NSInteger)gLM18PersistentBulletins.count - 1; i >= 0; i--) {
-        NSDictionary *entry = [gLM18PersistentBulletins objectAtIndex:(NSUInteger)i];
-        id eb = [entry objectForKey:@"bulletin"];
-        NSString *ek = [entry objectForKey:@"key"];
-        if (eb == b || (key.length > 0 && [ek isEqualToString:key])) {
-            [gLM18PersistentBulletins removeObjectAtIndex:(NSUInteger)i];
+    BOOL removed = NO;
+    for (NSInteger i = (NSInteger)gLM18UnreadNotifs.count - 1; i >= 0; i--) {
+        NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)i];
+        if ([entry objectForKey:@"bulletin"] == b || (key.length > 0 && [[entry objectForKey:@"key"] isEqualToString:key])) {
+            [gLM18UnreadNotifs removeObjectAtIndex:(NSUInteger)i];
+            removed = YES;
         }
     }
+    return removed;
 }
 
-static void LM18ClearAllPersistentBulletins(void) {
-    [gLM18PersistentBulletins removeAllObjects];
-}
+static void LM18ClearBulletinFromSystemObservers(id b, NSString *secID) {
+    if (!b || secID.length == 0) return;
+    NSSet *bSet = [NSSet setWithObject:b];
 
-static SBAwayBulletinListController *LM18ResolveAwayBulletinListController(SBAwayView *awayView) {
-    if (gLM18BulletinListController) return gLM18BulletinListController;
-    Class acCls = NSClassFromString(@"SBAwayController");
-    id ac = (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)])
-        ? [acCls sharedAwayControllerIfExists] : nil;
-    if (ac) {
+    // 1. Clear via Notification Center's BBObserver (syncs with Notification Center & SpringBoard!)
+    SBBulletinListController *nc = gLM18NCController;
+    if (!nc) {
+        Class ncCls = NSClassFromString(@"SBBulletinListController");
+        if (ncCls && [ncCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+            nc = [ncCls sharedInstanceIfExists];
+        } else if (ncCls && [ncCls respondsToSelector:@selector(sharedInstance)]) {
+            nc = [ncCls sharedInstance];
+        }
+    }
+    if (nc) {
         @try {
-            id bc = [ac valueForKey:@"_bulletinController"];
-            if (bc) {
-                gLM18BulletinListController = (SBAwayBulletinListController *)bc;
-                return gLM18BulletinListController;
+            id obs = [nc valueForKey:@"_observer"];
+            if (obs && [obs respondsToSelector:@selector(clearBulletins:inSection:)]) {
+                [(LM18BBObserverStub *)obs clearBulletins:bSet inSection:secID];
             }
         } @catch (NSException *e) {
         }
     }
-    if (awayView) {
-        if ([awayView respondsToSelector:@selector(bulletinController)]) {
-            id bc = [awayView bulletinController];
-            if (bc) {
-                gLM18BulletinListController = (SBAwayBulletinListController *)bc;
-                return gLM18BulletinListController;
-            }
-        }
+
+    // 2. Also clear via AwayBulletinListController's BBObserver if alive
+    SBAwayBulletinListController *ablc = gLM18BulletinListController;
+    if (ablc) {
         @try {
-            id bc = [awayView valueForKey:@"_bulletinController"];
-            if (bc) {
-                gLM18BulletinListController = (SBAwayBulletinListController *)bc;
-                return gLM18BulletinListController;
+            id obs = [ablc valueForKey:@"_observer"];
+            if (obs && [obs respondsToSelector:@selector(clearBulletins:inSection:)]) {
+                [(LM18BBObserverStub *)obs clearBulletins:bSet inSection:secID];
             }
         } @catch (NSException *e) {
         }
     }
-    return nil;
+}
+
+static void LM18BootstrapUnreadFromNotificationCenter(void) {
+    if (gLM18BootstrappedFromNC) return;
+    SBBulletinListController *nc = gLM18NCController;
+    if (!nc) {
+        Class ncCls = NSClassFromString(@"SBBulletinListController");
+        if (ncCls && [ncCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+            nc = [ncCls sharedInstanceIfExists];
+        } else if (ncCls && [ncCls respondsToSelector:@selector(sharedInstance)]) {
+            nc = [ncCls sharedInstance];
+        }
+    }
+    if (!nc) return;
+    gLM18BootstrappedFromNC = YES;
+    gLM18NCController = nc;
+
+    @try {
+        id sections = [nc valueForKey:@"_listSections"];
+        if (![sections isKindOfClass:[NSArray class]]) {
+            sections = [nc valueForKey:@"_sections"];
+        }
+        if ([sections isKindOfClass:[NSArray class]]) {
+            for (id sec in (NSArray *)sections) {
+                id bs = nil;
+                @try {
+                    if ([sec respondsToSelector:@selector(bulletins)]) {
+                        bs = [(LM18BulletinItemStub *)sec bulletins];
+                    } else {
+                        bs = [sec valueForKey:@"_bulletins"];
+                    }
+                } @catch (NSException *e) {
+                }
+                if ([bs isKindOfClass:[NSArray class]]) {
+                    for (id b in (NSArray *)bs) {
+                        LM18UpsertUnreadBulletin(b, NO);
+                    }
+                }
+            }
+        }
+    } @catch (NSException *e) {
+    }
 }
 
 static void LM18DarwinPrefsChangedCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
@@ -2726,6 +3169,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if (now - lastWidSync >= 2.0) {
         lastWidSync = now;
         [self.widgetsRowView refreshWidgets];
+        [self refreshNotificationTimestamps];
     }
 }
 
@@ -2756,13 +3200,14 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if ([cls rangeOfString:@"AlbumArt" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     if ([cls rangeOfString:@"ChargingView" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     if ([cls rangeOfString:@"BatteryCharging" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    if ([cls rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
     return NO;
 }
 
 - (void)hideStockClutterInAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
 
-    NSArray *keys = [NSArray arrayWithObjects:@"_awayDateView", @"_dateView", @"_topBar", @"_lockBar", @"_nowPlayingArtView", @"_albumArtView", @"_chargingView", nil];
+    NSArray *keys = [NSArray arrayWithObjects:@"_awayDateView", @"_dateView", @"_topBar", @"_lockBar", @"_nowPlayingArtView", @"_albumArtView", @"_chargingView", @"_bulletinView", nil];
     for (NSString *k in keys) {
         @try {
             id obj = [awayView valueForKey:k];
@@ -2800,74 +3245,22 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
         self.cardView.hidden = YES;
         self.expandedOverlay.hidden = YES;
         self.notifHeaderBar.hidden = YES;
+        self.notifTableView.hidden = YES;
     } else {
         self.cardView.hidden = !self.cardVisible;
         self.expandedOverlay.hidden = !self.isExpanded;
         self.widgetsRowView.alpha = self.isExpanded ? 0.0f : 1.0f;
         self.notifHeaderBar.hidden = (!self.notificationsActive || self.isExpanded);
+        self.notifTableView.hidden = (!self.notificationsActive || self.isExpanded);
+        self.notifTableView.userInteractionEnabled = (self.notificationsActive && !self.isExpanded);
     }
 }
 
-#pragma mark - Notification List Discovery
-
-- (UITableView *)findTableViewInView:(UIView *)root depth:(int)depth {
-    if (!root || depth > 3) return nil;
-    if ([root isKindOfClass:[UITableView class]]) return (UITableView *)root;
-    for (UIView *sub in root.subviews) {
-        UITableView *tv = [self findTableViewInView:sub depth:(depth + 1)];
-        if (tv) return tv;
-    }
-    return nil;
-}
-
-- (UIView *)bulletinListViewInAwayView:(SBAwayView *)awayView {
-    if (!awayView) return nil;
-    for (UIView *sub in awayView.subviews) {
-        if (sub == self.lockContainer || sub == self.expandedOverlay) continue;
-        NSString *clsName = NSStringFromClass([sub class]);
-        if (clsName && [clsName rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            return sub;
-        }
-    }
-    return nil;
-}
-
-- (UIView *)findFloatingAlertViewInView:(UIView *)root excludingTable:(UITableView *)tv depth:(int)depth {
-    if (!root || depth > 3) return nil;
-    if (tv && (root == tv || [root isDescendantOfView:tv])) return nil;
-    NSString *cls = NSStringFromClass([root class]);
-    if (cls && ([cls rangeOfString:@"Floating" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [cls rangeOfString:@"FirstAlert" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-        return root;
-    }
-    if (depth > 0 && [root isKindOfClass:[UITableViewCell class]]) {
-        return root;
-    }
-    for (UIView *sub in root.subviews) {
-        UIView *found = [self findFloatingAlertViewInView:sub excludingTable:tv depth:(depth + 1)];
-        if (found) return found;
-    }
-    return nil;
-}
+#pragma mark - Pure iOS 18 Notification Center Engine (Powered by SBBulletinListController)
 
 - (BOOL)hasVisibleNotificationsInAwayView:(SBAwayView *)awayView {
-    UIView *bv = [self bulletinListViewInAwayView:awayView];
-    if (!bv || bv.hidden || bv.superview == nil) return NO;
-    UITableView *tv = [self findTableViewInView:bv depth:0];
-    UIView *floating = [self findFloatingAlertViewInView:bv excludingTable:tv depth:0];
-    if (floating && !floating.hidden && floating.bounds.size.height > 10.0f) {
-        return YES;
-    }
-    if (tv) {
-        NSInteger totalRows = 0;
-        NSInteger sections = [tv numberOfSections];
-        for (NSInteger s = 0; s < sections; s++) {
-            totalRows += [tv numberOfRowsInSection:s];
-        }
-        return (totalRows > 0);
-    }
-    if (!self.isExpanded && bv.alpha <= 0.05f) return NO;
-    return (bv.bounds.size.height > 10.0f);
+    (void)awayView;
+    return (gLM18UnreadNotifs != nil && gLM18UnreadNotifs.count > 0);
 }
 
 - (CGFloat)notificationRestTopYForBounds:(CGRect)bounds {
@@ -2885,167 +3278,21 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     CGFloat w = bounds.size.width;
     CGFloat h = bounds.size.height;
     CGFloat bottomButtonsTop = h - 74.0f;
-    // Full scrollable iOS 18 notification viewport from below Status Bar to right above Flashlight/Camera!
     CGFloat topY = 22.0f;
     CGFloat availH = MAX(140.0f, bottomButtonsTop - topY);
     return CGRectMake(0.0f, topY, w, floorf((float)availH));
 }
 
-- (void)enforceBulletinTableLayoutInView:(UIView *)bv {
-    if (!bv || !self.awayView || self.isExpanded || self.passcodeActive || [self isUnlockSuppressed]) return;
-    if (self.isEnforcingBulletinLayout || !CGAffineTransformIsIdentity(bv.transform)) return;
-    self.isEnforcingBulletinLayout = YES;
-
-    CGRect bounds = self.awayView.bounds;
-    if (bounds.size.width < 100.0f || bounds.size.height < 100.0f) {
-        bounds = [UIScreen mainScreen].bounds;
-    }
-    CGRect targetBV = [self bulletinZoneRectForBounds:bounds];
-    CGFloat restTopY = [self notificationRestTopYForBounds:bounds];
-    CGFloat desiredLocalTop = MAX(0.0f, restTopY - targetBV.origin.y);
-
-    UITableView *tv = [self findTableViewInView:bv depth:0];
-
-    // 1. Closed-loop check for any floating 1st notification view OUTSIDE UITableView:
-    //    Measure its actual screen Y in awayView and shift its direct container inside bv
-    //    so its visual top lands dead-on at restTopY (below Widgets / Music Card & header)!
-    UIView *floating = [self findFloatingAlertViewInView:bv excludingTable:tv depth:0];
-    if (floating && !floating.hidden && floating.alpha > 0.05f && CGAffineTransformIsIdentity(floating.transform)) {
-        UIView *topFloating = floating;
-        while (topFloating.superview && topFloating.superview != bv) {
-            topFloating = topFloating.superview;
-        }
-        if (topFloating && topFloating != tv && (!tv || ![tv isDescendantOfView:topFloating]) &&
-            CGAffineTransformIsIdentity(topFloating.transform)) {
-            CGFloat floatH = MAX(64.0f, MIN(74.0f, floating.bounds.size.height));
-            topFloating.clipsToBounds = NO;
-            if (fabsf((float)(topFloating.frame.origin.y - desiredLocalTop)) > 1.0f ||
-                fabsf((float)(topFloating.frame.size.width - targetBV.size.width)) > 1.0f ||
-                fabsf((float)(topFloating.frame.size.height - floatH)) > 1.0f) {
-                topFloating.frame = CGRectMake(0.0f, desiredLocalTop, targetBV.size.width, floatH);
+- (void)refreshNotificationTimestamps {
+    if (!self.notifTableView || self.notifTableView.hidden) return;
+    NSArray *visible = [self.notifTableView indexPathsForVisibleRows];
+    for (NSIndexPath *ip in visible) {
+        if (ip.row >= 0 && ip.row < (NSInteger)gLM18UnreadNotifs.count) {
+            NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)ip.row];
+            LM18NotifCardCell *cell = (LM18NotifCardCell *)[self.notifTableView cellForRowAtIndexPath:ip];
+            if ([cell isKindOfClass:[LM18NotifCardCell class]] && !cell.isSliding) {
+                cell.timeLabel.text = LM18RelativeTimeString([entry objectForKey:@"date"]);
             }
-            if (floating != topFloating) {
-                CGRect innerRect = CGRectMake(0.0f, 0.0f, targetBV.size.width, floatH);
-                if (!CGRectEqualToRect(floating.frame, innerRect)) {
-                    floating.frame = innerRect;
-                }
-            }
-        }
-    }
-
-    if (!tv) {
-        self.isEnforcingBulletinLayout = NO;
-        return;
-    }
-    [self observeBulletinTable:tv];
-    // iOS 6 disables UITableView scrolling when only 1 notification is present —
-    // force scrolling ON so even the 1st notification can be swiped up smoothly!
-    if (!tv.scrollEnabled) tv.scrollEnabled = YES;
-    if (!tv.alwaysBounceVertical) tv.alwaysBounceVertical = YES;
-    if (!tv.bounces) tv.bounces = YES;
-
-    // 2. Collapse stock iOS 6 spacer tableHeaderView / tableFooterView height to 0pt
-    //    so Row 0 never sits ~320pt below "Trung tâm thông báo"!
-    BOOL collapsedHeader = NO;
-    if (tv.tableHeaderView) {
-        UIView *hdr = tv.tableHeaderView;
-        hdr.hidden = YES;
-        hdr.alpha = 0.0f;
-        if (hdr.frame.size.height > 0.5f) {
-            CGRect hf = hdr.frame;
-            hf.size.height = 0.0f;
-            hdr.frame = hf;
-            tv.tableHeaderView = hdr;
-            collapsedHeader = YES;
-        }
-    }
-    if (tv.tableFooterView) {
-        UIView *ftr = tv.tableFooterView;
-        ftr.hidden = YES;
-        ftr.alpha = 0.0f;
-        if (ftr.frame.size.height > 0.5f) {
-            CGRect ff = ftr.frame;
-            ff.size.height = 0.0f;
-            ftr.frame = ff;
-            tv.tableFooterView = ftr;
-        }
-    }
-    tv.sectionHeaderHeight = 0.0f;
-    tv.sectionFooterHeight = 0.0f;
-    if (collapsedHeader) {
-        [tv layoutIfNeeded];
-    }
-
-    // 3. Closed-loop measurement of Row 0 inside UITableView:
-    //    Also check the actual rendered visual Y of Row 0 (e.g. SBAwayBulletinFloatingCell
-    //    centered vertically at ~177pt by iOS 6 when the 1st message arrives fresh!).
-    CGFloat row0Y = 0.0f;
-    if ([tv numberOfSections] > 0 && [tv numberOfRowsInSection:0] > 0) {
-        NSIndexPath *ip0 = [NSIndexPath indexPathForRow:0 inSection:0];
-        CGRect r0 = [tv rectForRowAtIndexPath:ip0];
-        if (isfinite(r0.origin.y) && r0.origin.y > 0.0f && r0.origin.y <= 20.0f) {
-            row0Y = r0.origin.y;
-        }
-    }
-
-    CGFloat restOffsetY = row0Y - desiredLocalTop;
-    CGFloat targetInsetTop = MAX(0.0f, -restOffsetY);
-    CGFloat targetInsetBot = 240.0f;
-
-    BOOL isUserScrolling = (tv.isTracking || tv.isDragging || tv.isDecelerating);
-    BOOL shouldHoldAtRest = (!self.userHasScrolledNotifs || self.notifScrollOffset <= 8.0f);
-
-    if (fabsf((float)(tv.contentInset.top - targetInsetTop)) > 1.0f ||
-        fabsf((float)(tv.contentInset.bottom - targetInsetBot)) > 1.0f) {
-        tv.contentInset = UIEdgeInsetsMake(targetInsetTop, 0.0f, targetInsetBot, 0.0f);
-    }
-    if (!isUserScrolling && shouldHoldAtRest && fabsf((float)(tv.contentOffset.y - restOffsetY)) > 1.5f) {
-        tv.contentOffset = CGPointMake(0.0f, restOffsetY);
-    }
-
-    // 4. Final closed-loop visual verification: if Row 0 cell (e.g. SBAwayBulletinFloatingCell)
-    //    still renders above/below restTopY in awayView (like iOS 6 centering the 1st message!),
-    //    shift tv's contentInset/contentOffset by the exact visual delta so it lands dead-on at restTopY!
-    if (!isUserScrolling && shouldHoldAtRest && [tv numberOfSections] > 0 && [tv numberOfRowsInSection:0] > 0) {
-        UITableViewCell *cell0 = [tv cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
-        if (cell0 && !cell0.hidden && cell0.superview) {
-            CGRect visInAway = [self.awayView convertRect:cell0.bounds fromView:cell0];
-            CGFloat errY = visInAway.origin.y - restTopY;
-            if (fabsf((float)errY) > 2.0f && fabsf((float)errY) < 260.0f) {
-                CGFloat correctedOffsetY = tv.contentOffset.y + errY;
-                CGFloat neededInsetTop = MAX(targetInsetTop, -correctedOffsetY);
-                if (fabsf((float)(tv.contentInset.top - neededInsetTop)) > 1.0f) {
-                    tv.contentInset = UIEdgeInsetsMake(neededInsetTop, 0.0f, targetInsetBot, 0.0f);
-                }
-                tv.contentOffset = CGPointMake(0.0f, correctedOffsetY);
-                restOffsetY = correctedOffsetY;
-            }
-        }
-    }
-
-    self.bulletinRestOffsetY = restOffsetY;
-    self.isEnforcingBulletinLayout = NO;
-}
-
-- (void)detachBulletinTableObserver {
-    if (self.observedBulletinTable) {
-        @try {
-            [self.observedBulletinTable removeObserver:self forKeyPath:@"contentOffset"];
-        } @catch (NSException *e) {
-        }
-        self.observedBulletinTable = nil;
-    }
-}
-
-- (void)observeBulletinTable:(UITableView *)tv {
-    if (self.observedBulletinTable == tv) return;
-    [self detachBulletinTableObserver];
-    if (tv) {
-        self.observedBulletinTable = tv;
-        @try {
-            [tv addObserver:self forKeyPath:@"contentOffset" options:NSKeyValueObservingOptionNew context:NULL];
-        } @catch (NSException *e) {
-            self.observedBulletinTable = nil;
         }
     }
 }
@@ -3054,8 +3301,6 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if (active) {
         if (!self.isNotifScrollRasterized) {
             self.isNotifScrollRasterized = YES;
-            // Pause 6-bar waveform animation & rasterize heavy glass/shadow layers into flat GPU sprites
-            // for silky 60fps scrolling on iPhone 4S PowerVR SGX543!
             [self.cardView.waveformView setAnimating:NO];
             CGFloat sc = [UIScreen mainScreen].scale;
             if (self.cardView) {
@@ -3095,7 +3340,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
 - (void)onNotifScrollIdleTimerFired {
     self.notifScrollIdleTimer = nil;
-    UITableView *tv = self.observedBulletinTable;
+    UITableView *tv = self.notifTableView;
     if (tv && (tv.isTracking || tv.isDragging || tv.isDecelerating)) {
         self.notifScrollIdleTimer = [NSTimer scheduledTimerWithTimeInterval:0.20
                                                                      target:self
@@ -3144,7 +3389,6 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
 - (void)resetNotificationScrollAnimated:(BOOL)animated {
     self.notifScrollOffset = 0.0f;
-    self.userHasScrolledNotifs = NO;
     [self setNotifScrollPerformanceMode:NO];
     void (^applyReset)(void) = ^{
         self.clockHeaderView.transform = CGAffineTransformIdentity;
@@ -3167,75 +3411,89 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     } else {
         applyReset();
     }
-    if (self.observedBulletinTable) {
-        CGFloat targetY = self.bulletinRestOffsetY;
-        if (fabsf((float)(self.observedBulletinTable.contentOffset.y - targetY)) > 1.0f) {
-            [self.observedBulletinTable setContentOffset:CGPointMake(0.0f, targetY) animated:animated];
+    if (self.notifTableView) {
+        CGFloat targetY = self.notifRestOffsetY;
+        if (fabsf((float)(self.notifTableView.contentOffset.y - targetY)) > 1.0f) {
+            [self.notifTableView setContentOffset:CGPointMake(0.0f, targetY) animated:animated];
         }
     }
 }
 
-- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
-    if (object == self.observedBulletinTable && [keyPath isEqualToString:@"contentOffset"]) {
-        if (self.inBulletinOrigLayout || self.isEnforcingBulletinLayout) return;
-        UITableView *tv = (UITableView *)object;
-        BOOL isUserTouching = (tv.isTracking || tv.isDragging);
-        if (isUserTouching || tv.isDecelerating) {
-            if (isUserTouching) self.userHasScrolledNotifs = YES;
-            [self setNotifScrollPerformanceMode:YES];
-        }
-        // Ignore programmatic iOS 6 auto-scrolls (e.g. scrollToRowAtIndexPath: when music starts
-        // or a new bulletin arrives) so Clock/Widgets/Music Card never jump off-screen on their own!
-        if (!self.userHasScrolledNotifs && !isUserTouching && !tv.isDecelerating) {
-            if (fabsf((float)(tv.contentOffset.y - self.bulletinRestOffsetY)) > 1.5f) {
-                self.isEnforcingBulletinLayout = YES;
-                tv.contentOffset = CGPointMake(0.0f, self.bulletinRestOffsetY);
-                self.isEnforcingBulletinLayout = NO;
-            }
-            [self applyNotificationScrollOffset:0.0f];
-            return;
-        }
-        CGFloat dy = MAX(0.0f, tv.contentOffset.y - self.bulletinRestOffsetY);
-        if (dy <= 1.5f && !isUserTouching) {
-            self.userHasScrolledNotifs = NO;
-        }
-        [self applyNotificationScrollOffset:dy];
+#pragma mark - UITableViewDataSource / UITableViewDelegate / UIScrollViewDelegate
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 1;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return gLM18UnreadNotifs ? (NSInteger)gLM18UnreadNotifs.count : 0;
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return 66.0f;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *const kReuseID = @"LM18NotifCardCell";
+    LM18NotifCardCell *cell = (LM18NotifCardCell *)[tableView dequeueReusableCellWithIdentifier:kReuseID];
+    if (!cell) {
+        cell = [[LM18NotifCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kReuseID];
+        cell.cellDelegate = self;
+    }
+    if (gLM18UnreadNotifs && indexPath.row >= 0 && indexPath.row < (NSInteger)gLM18UnreadNotifs.count) {
+        NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)indexPath.row];
+        NSString *secID = [entry objectForKey:@"sectionID"];
+        NSString *title = [entry objectForKey:@"title"];
+        NSString *body = [entry objectForKey:@"body"];
+        NSString *timeStr = LM18RelativeTimeString([entry objectForKey:@"date"]);
+        UIImage *icon = LM18AppIconForSectionID(secID, title);
+        [cell configureWithTitle:title body:body timeText:timeStr icon:icon];
+    }
+    return cell;
+}
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    if (scrollView != self.notifTableView) return;
+    LM18RestartLockScreenDimTimer();
+    [self setNotifScrollPerformanceMode:YES];
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView != self.notifTableView) return;
+    if (self.isAdjustingLayout) return;
+    CGFloat dy = MAX(0.0f, scrollView.contentOffset.y - self.notifRestOffsetY);
+    [self applyNotificationScrollOffset:dy];
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (scrollView != self.notifTableView) return;
+    if (!decelerate) {
+        [self setNotifScrollPerformanceMode:NO];
     }
 }
 
-- (CGRect)adjustedFrameForBulletinListView:(UIView *)bulletinView proposedFrame:(CGRect)frame {
-    if (self.passcodeActive || [self isUnlockSuppressed]) return frame;
-    CGRect sb = (self.awayView && self.awayView.bounds.size.width >= 100.0f) ? self.awayView.bounds : [UIScreen mainScreen].bounds;
-    return [self bulletinZoneRectForBounds:sb];
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView != self.notifTableView) return;
+    [self setNotifScrollPerformanceMode:NO];
 }
 
-- (void)handleBulletinLayoutChanged {
-    if (!self.awayView || [self isUnlockSuppressed] || self.isAdjustingLayout) return;
-    [self layoutForAwayView:self.awayView];
-    __weak LM18LockController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LM18LockController *ss = weakSelf;
-        if (ss && ss.awayView && ![ss isUnlockSuppressed] && !ss.isAdjustingLayout) {
-            [ss layoutForAwayView:ss.awayView];
+- (void)handleNotificationsDataChanged:(BOOL)isNewIncoming {
+    if (isNewIncoming && self.isExpanded) {
+        [self setExpanded:NO animated:YES];
+    }
+    if (self.notifTableView) {
+        [self.notifTableView reloadData];
+    }
+    if (self.awayView && ![self isUnlockSuppressed]) {
+        if (isNewIncoming) {
+            [self resetNotificationScrollAnimated:NO];
         }
-    });
+        [self layoutForAwayView:self.awayView];
+    }
 }
 
 - (void)handleNewNotificationOrAlert {
-    if (self.isExpanded) {
-        [self setExpanded:NO animated:YES];
-    }
-    self.userHasScrolledNotifs = NO;
-    self.notifScrollOffset = 0.0f;
-    [self handleBulletinLayoutChanged];
-    // Re-enforce after iOS 6 finishes animating a fresh 1st floating notification onto Lock Screen
-    __weak LM18LockController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LM18LockController *ss = weakSelf;
-        if (ss && ss.awayView && !ss.isExpanded && ![ss isUnlockSuppressed]) {
-            [ss layoutForAwayView:ss.awayView];
-        }
-    });
+    [self handleNotificationsDataChanged:YES];
 }
 
 #pragma mark - View Creation, Layout & Z-Order (60fps Single Container)
@@ -3280,7 +3538,6 @@ static UIImage *LM18ClearXIconImage(void) {
 - (void)ensureViewsInAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
     if (self.awayView != awayView) {
-        [self detachBulletinTableObserver];
         [self.lockContainer removeFromSuperview];
         [self.expandedOverlay removeFromSuperview];
         if (self.unlockPan && self.unlockPan.view) {
@@ -3332,6 +3589,21 @@ static UIImage *LM18ClearXIconImage(void) {
     if (!self.lockContainer) {
         self.lockContainer = [[LM18PassThroughContainer alloc] initWithFrame:sb];
         self.lockContainer.backgroundColor = [UIColor clearColor];
+
+        // Pure iOS 18 scrollable Notification Center table (index 0 inside lockContainer so cardView,
+        // notifClearButton, flashlight & camera ALWAYS receive touches on top, and everything glides up as 1 GPU layer!)
+        self.notifTableView = [[UITableView alloc] initWithFrame:[self bulletinZoneRectForBounds:sb] style:UITableViewStylePlain];
+        self.notifTableView.backgroundColor = [UIColor clearColor];
+        self.notifTableView.opaque = NO;
+        self.notifTableView.separatorStyle = UITableViewCellSeparatorStyleNone;
+        self.notifTableView.showsVerticalScrollIndicator = NO;
+        self.notifTableView.showsHorizontalScrollIndicator = NO;
+        self.notifTableView.alwaysBounceVertical = YES;
+        self.notifTableView.clipsToBounds = YES;
+        self.notifTableView.dataSource = self;
+        self.notifTableView.delegate = self;
+        self.notifTableView.hidden = YES;
+        [self.lockContainer addSubview:self.notifTableView];
 
         self.clockHeaderView = [[LM18ClockHeaderView alloc] initWithFrame:CGRectMake(0.0f, 24.0f, sb.size.width, 106.0f)];
         [self.lockContainer addSubview:self.clockHeaderView];
@@ -3396,23 +3668,6 @@ static UIImage *LM18ClearXIconImage(void) {
     }
 }
 
-- (NSArray *)notificationViewsInAwayView:(SBAwayView *)awayView {
-    if (!awayView) return nil;
-    NSMutableArray *list = [NSMutableArray array];
-    for (UIView *sub in awayView.subviews) {
-        if (sub == self.lockContainer || sub == self.expandedOverlay) continue;
-        if ([self isPasscodeView:sub] || [self isStockClutterView:sub]) continue;
-        NSString *clsName = NSStringFromClass([sub class]);
-        if (clsName &&
-            ([clsName rangeOfString:@"Bulletin" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-             [clsName rangeOfString:@"Alert" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-             [clsName rangeOfString:@"Notification" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-            [list addObject:sub];
-        }
-    }
-    return list;
-}
-
 - (UIView *)statusBarViewForUnlockAnim {
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return nil;
@@ -3448,11 +3703,10 @@ static UIImage *LM18ClearXIconImage(void) {
 }
 
 - (void)resetNotificationViewsTransforms {
-    NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
-    for (UIView *nv in nViews) {
-        nv.transform = CGAffineTransformIdentity;
-        nv.alpha = self.isExpanded ? 0.0f : 1.0f;
-        nv.userInteractionEnabled = !self.isExpanded;
+    if (self.notifTableView) {
+        self.notifTableView.transform = CGAffineTransformIdentity;
+        self.notifTableView.alpha = self.isExpanded ? 0.0f : 1.0f;
+        self.notifTableView.userInteractionEnabled = (self.notificationsActive && !self.isExpanded);
     }
     [self resetStatusBarTransformAnimated:NO];
 }
@@ -3479,43 +3733,13 @@ static UIImage *LM18ClearXIconImage(void) {
 - (void)ensureProperZOrderInAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
     NSArray *subs = awayView.subviews;
-    NSArray *nViews = [self notificationViewsInAwayView:awayView];
-    UIView *topNotif = nil;
-    NSUInteger maxNotifIdx = NSNotFound;
-    for (UIView *nv in nViews) {
-        NSUInteger idx = [subs indexOfObject:nv];
-        if (idx != NSNotFound && (maxNotifIdx == NSNotFound || idx > maxNotifIdx)) {
-            maxNotifIdx = idx;
-            topNotif = nv;
-        }
-    }
 
-    if (topNotif && self.expandedOverlay && self.expandedOverlay.superview == awayView) {
-        NSUInteger expIdx = [subs indexOfObject:self.expandedOverlay];
-        if (expIdx != NSNotFound && expIdx < maxNotifIdx) {
-            [awayView insertSubview:self.expandedOverlay aboveSubview:topNotif];
-            subs = awayView.subviews;
-        }
-    }
-
-    if (self.lockContainer && self.lockContainer.superview == awayView) {
+    if (self.lockContainer && self.lockContainer.superview == awayView &&
+        self.expandedOverlay && self.expandedOverlay.superview == awayView) {
         NSUInteger lockIdx = [subs indexOfObject:self.lockContainer];
-        NSUInteger expIdx = (self.expandedOverlay && self.expandedOverlay.superview == awayView)
-            ? [subs indexOfObject:self.expandedOverlay] : NSNotFound;
-        NSUInteger topNotifIdx = topNotif ? [subs indexOfObject:topNotif] : NSNotFound;
-
-        UIView *anchor = nil;
-        NSUInteger anchorIdx = NSNotFound;
-        if (expIdx != NSNotFound) {
-            anchor = self.expandedOverlay;
-            anchorIdx = expIdx;
-        }
-        if (topNotifIdx != NSNotFound && (anchorIdx == NSNotFound || topNotifIdx > anchorIdx)) {
-            anchor = topNotif;
-            anchorIdx = topNotifIdx;
-        }
-        if (anchor && lockIdx != NSNotFound && lockIdx < anchorIdx) {
-            [awayView insertSubview:self.lockContainer aboveSubview:anchor];
+        NSUInteger expIdx = [subs indexOfObject:self.expandedOverlay];
+        if (lockIdx != NSNotFound && expIdx != NSNotFound && lockIdx < expIdx) {
+            [awayView insertSubview:self.lockContainer aboveSubview:self.expandedOverlay];
             subs = awayView.subviews;
         }
     }
@@ -3531,9 +3755,11 @@ static UIImage *LM18ClearXIconImage(void) {
 - (void)attachToAwayView:(SBAwayView *)awayView {
     if (!awayView) return;
     gLM18OpeningNotification = NO;
+    self.pendingLaunchBundleID = nil;
     self.unlockSuppressUntil = 0.0;
     self.isCurtainUnlocking = NO;
     self.passcodeActive = NO;
+    LM18BootstrapUnreadFromNotificationCenter();
     [self ensureViewsInAwayView:awayView];
     self.lockContainer.transform = CGAffineTransformIdentity;
     self.lockContainer.alpha = 1.0f;
@@ -3547,141 +3773,19 @@ static UIImage *LM18ClearXIconImage(void) {
         self.expandedBackdropView.alpha = 1.0f;
         self.expandedDimView.alpha = 1.0f;
     }
+    if (self.notifTableView) {
+        [self.notifTableView reloadData];
+    }
     [self resetNotificationViewsTransforms];
     [self resetNotificationScrollAnimated:NO];
     [self hideStockClutterInAwayView:awayView];
+    [self layoutForAwayView:awayView];
     [self updateOwnViewsVisibility];
+    [self refreshNotificationTimestamps];
     [self.clockHeaderView updateClockAndDate];
     [self.widgetsRowView refreshWidgets];
-    [self layoutForAwayView:awayView];
     [self refreshNowPlayingAnimated:NO];
     [self startClockTimer];
-}
-
-- (void)scheduleRestorePersistentBulletins {
-    if (!gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
-    if (!self.isScreenAwake) return;
-    if (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.40) return;
-    // Restore immediately & silently while screen is lighting up (no pop-in flash, no sound!)
-    [self restorePersistentBulletinsIfNeeded];
-    __weak LM18LockController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LM18LockController *ss = weakSelf;
-        if (ss && ss.awayView && ss.isScreenAwake && !gLM18ScreenWasFullyOff &&
-            (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt >= 0.40) &&
-            !ss.passcodeActive && ![ss isUnlockSuppressed]) {
-            [ss restorePersistentBulletinsIfNeeded];
-        }
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LM18LockController *ss = weakSelf;
-        if (ss && ss.awayView && ss.isScreenAwake && !gLM18ScreenWasFullyOff &&
-            (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt >= 0.40) &&
-            !ss.passcodeActive && ![ss isUnlockSuppressed]) {
-            [ss restorePersistentBulletinsIfNeeded];
-        }
-    });
-}
-
-- (void)restorePersistentBulletinsIfNeeded {
-    if (!gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
-    if (!self.awayView || !self.isScreenAwake || gLM18ScreenWasFullyOff ||
-        (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.40) ||
-        self.passcodeActive || [self isUnlockSuppressed]) return;
-    SBAwayBulletinListController *blc = LM18ResolveAwayBulletinListController(self.awayView);
-    if (!blc || ![blc respondsToSelector:@selector(observer:addBulletin:forFeed:)]) return;
-
-    NSMutableSet *existingKeys = [NSMutableSet set];
-    @try {
-        id items = [blc valueForKey:@"_listItems"];
-        if ([items isKindOfClass:[NSArray class]]) {
-            for (id item in (NSArray *)items) {
-                if ([item respondsToSelector:@selector(bulletins)]) {
-                    NSArray *bs = [(LM18BulletinItemStub *)item bulletins];
-                    if ([bs isKindOfClass:[NSArray class]]) {
-                        for (id b in bs) {
-                            NSString *k = LM18BulletinKey(b);
-                            if (k.length > 0) [existingKeys addObject:k];
-                        }
-                    }
-                }
-                if ([item respondsToSelector:@selector(activeBulletin)]) {
-                    id ab = [(LM18BulletinItemStub *)item activeBulletin];
-                    NSString *k = LM18BulletinKey(ab);
-                    if (k.length > 0) [existingKeys addObject:k];
-                }
-            }
-        }
-    } @catch (NSException *e) {
-    }
-
-    id obs = nil;
-    @try {
-        obs = [blc valueForKey:@"_observer"];
-    } @catch (NSException *e) {
-    }
-
-    NSArray *snapshot = [NSArray arrayWithArray:gLM18PersistentBulletins];
-    BOOL addedAny = NO;
-    BOOL prevAnims = [UIView areAnimationsEnabled];
-    [UIView setAnimationsEnabled:NO];
-    gLM18ReplayingPersistent = YES;
-    for (NSDictionary *entry in snapshot) {
-        NSString *key = [entry objectForKey:@"key"];
-        id b = [entry objectForKey:@"bulletin"];
-        NSNumber *feedNum = [entry objectForKey:@"feed"];
-        unsigned feed = feedNum ? [feedNum unsignedIntValue] : 8;
-        if (!b || (key.length > 0 && [existingKeys containsObject:key])) continue;
-        @try {
-            [blc observer:obs addBulletin:b forFeed:feed];
-            if (key.length > 0) [existingKeys addObject:key];
-            addedAny = YES;
-        } @catch (NSException *e) {
-        }
-    }
-    gLM18ReplayingPersistent = NO;
-    [UIView setAnimationsEnabled:prevAnims];
-
-    // Ensure SBAwayView actually shows SBAwayBulletinListView immediately on Wake #1
-    // (on iOS 6, a freshly-created SBAwayView keeps bulletinView hidden/detached until showBulletinView runs!)
-    BOOL hasItemsNow = (addedAny || existingKeys.count > 0);
-    if (hasItemsNow) {
-        self.userHasScrolledNotifs = NO;
-        self.notifScrollOffset = 0.0f;
-        if ([self.awayView respondsToSelector:@selector(showBulletinView)]) {
-            @try {
-                [self.awayView showBulletinView];
-            } @catch (NSException *e) {
-            }
-        }
-        UIView *bv = [self bulletinListViewInAwayView:self.awayView];
-        if (!bv && [self.awayView respondsToSelector:@selector(bulletinView)]) {
-            id v = [self.awayView bulletinView];
-            if ([v isKindOfClass:[UIView class]]) bv = (UIView *)v;
-        }
-        if (!bv && [blc respondsToSelector:@selector(view)]) {
-            id v = [blc view];
-            if ([v isKindOfClass:[UIView class]]) bv = (UIView *)v;
-        }
-        if (!bv) {
-            @try {
-                id v = [blc valueForKey:@"_view"];
-                if ([v isKindOfClass:[UIView class]]) bv = (UIView *)v;
-            } @catch (NSException *e) {
-            }
-        }
-        if (bv) {
-            if (bv.superview != self.awayView) {
-                [self.awayView addSubview:bv];
-            }
-            bv.hidden = NO;
-            bv.alpha = 1.0f;
-            bv.userInteractionEnabled = !self.isExpanded;
-            UITableView *tv = [self findTableViewInView:bv depth:0];
-            if (tv) [tv reloadData];
-        }
-        [self handleBulletinLayoutChanged];
-    }
 }
 
 - (void)layoutForAwayView:(SBAwayView *)awayView {
@@ -3781,31 +3885,47 @@ static UIImage *LM18ClearXIconImage(void) {
         }
     }
 
-    // 6. Position Bulletin List safely with full iOS 18 scrollable height & dynamic contentInset!
-    UIView *bv = [self bulletinListViewInAwayView:awayView];
+    // 6. Position Pure iOS 18 Notification Center Table & Header Bar cleanly inside lockContainer
     CGFloat restTopY = [self notificationRestTopYForBounds:bounds];
     if (self.notifHeaderBar) {
-        self.notifHeaderBar.hidden = (!hasNotifs || self.isExpanded || self.passcodeActive);
+        self.notifHeaderBar.hidden = (!hasNotifs || self.isExpanded || self.passcodeActive || [self isUnlockSuppressed]);
         if (CGAffineTransformIsIdentity(self.notifHeaderBar.transform)) {
             self.notifHeaderBar.frame = CGRectMake(0.0f, restTopY - 27.0f, w, 26.0f);
             self.notifHeaderLabel.frame = CGRectMake(14.0f, 1.0f, w - 62.0f, 24.0f);
             self.notifClearButton.frame = CGRectMake(w - 14.0f - 26.0f, 0.0f, 26.0f, 26.0f);
         }
     }
-    if (bv && hasNotifs && !self.isExpanded && !self.passcodeActive && ![self isUnlockSuppressed] &&
-        CGAffineTransformIsIdentity(bv.transform)) {
-        CGRect targetBV = [self bulletinZoneRectForBounds:bounds];
-        if (fabsf((float)(bv.frame.origin.y - targetBV.origin.y)) > 1.0f ||
-            fabsf((float)(bv.frame.size.height - targetBV.size.height)) > 1.0f) {
-            bv.frame = targetBV;
+    if (self.notifTableView) {
+        BOOL hideNotifTable = (!hasNotifs || self.isExpanded || self.passcodeActive || [self isUnlockSuppressed]);
+        self.notifTableView.hidden = hideNotifTable;
+        self.notifTableView.userInteractionEnabled = (!hideNotifTable && !self.isExpanded);
+        if (!hideNotifTable) {
+            CGRect targetTV = [self bulletinZoneRectForBounds:bounds];
+            if (CGAffineTransformIsIdentity(self.notifTableView.transform)) {
+                if (fabsf((float)(self.notifTableView.frame.origin.y - targetTV.origin.y)) > 1.0f ||
+                    fabsf((float)(self.notifTableView.frame.size.height - targetTV.size.height)) > 1.0f ||
+                    fabsf((float)(self.notifTableView.frame.size.width - targetTV.size.width)) > 1.0f) {
+                    self.notifTableView.frame = targetTV;
+                }
+            }
+            CGFloat desiredInsetTop = MAX(0.0f, restTopY - targetTV.origin.y);
+            CGFloat desiredInsetBot = 240.0f;
+            self.notifRestOffsetY = -desiredInsetTop;
+            UIEdgeInsets curInset = self.notifTableView.contentInset;
+            if (fabsf((float)(curInset.top - desiredInsetTop)) > 1.0f ||
+                fabsf((float)(curInset.bottom - desiredInsetBot)) > 1.0f) {
+                BOOL wasAtRest = (self.notifScrollOffset <= 4.0f);
+                self.notifTableView.contentInset = UIEdgeInsetsMake(desiredInsetTop, 0.0f, desiredInsetBot, 0.0f);
+                if (wasAtRest) {
+                    self.notifTableView.contentOffset = CGPointMake(0.0f, -desiredInsetTop);
+                }
+            }
+        } else if (!hasNotifs && self.notifScrollOffset > 0.5f) {
+            [self resetNotificationScrollAnimated:YES];
         }
-        bv.clipsToBounds = YES;
-        [self enforceBulletinTableLayoutInView:bv];
-    } else if (!hasNotifs && self.notifScrollOffset > 0.5f) {
-        [self resetNotificationScrollAnimated:YES];
     }
 
-    // 7. Enforce clean Z-order: Notifications < Expanded Art Overlay < Lock Container < Passcode
+    // 7. Enforce clean Z-order: Expanded Art Overlay < Lock Container < Passcode
     [self ensureProperZOrderInAwayView:awayView];
 
     self.isAdjustingLayout = NO;
@@ -3816,8 +3936,7 @@ static UIImage *LM18ClearXIconImage(void) {
     if (!force && self.cachedWallpaperBlur) return;
 
     [self hideStockClutterInAwayView:self.awayView];
-    UIView *bv = [self bulletinListViewInAwayView:self.awayView];
-    UIImage *blur = LM18BlurredLockWallpaper(self.awayView, self.lockContainer, self.expandedOverlay, bv);
+    UIImage *blur = LM18BlurredLockWallpaper(self.awayView, self.lockContainer, self.expandedOverlay, nil);
     if (blur) {
         self.cachedWallpaperBlur = blur;
         CGRect sb = self.awayView.bounds;
@@ -3934,15 +4053,7 @@ static UIImage *LM18ClearXIconImage(void) {
             self.expandedBackdropView.alpha = bgAlpha;
             self.expandedDimView.alpha = bgAlpha;
         }
-        // Move ALL notification views & top Status Bar UP smoothly in lockstep with the Lock Screen!
-        // Keep notifications hidden when Expanded Album Art is active so they never flash over the cover!
-        if (!self.isExpanded) {
-            NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
-            for (UIView *nv in nViews) {
-                nv.transform = lift;
-                nv.alpha = fadeAlpha;
-            }
-        }
+        // Top Status Bar glides up in lockstep with lockContainer (which already carries Clock + Widgets + Music + Notifications!)
         UIView *sbv = [self statusBarViewForUnlockAnim];
         if (sbv) {
             sbv.transform = lift;
@@ -3954,7 +4065,6 @@ static UIImage *LM18ClearXIconImage(void) {
 
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
         CGFloat dy = MAX(0.0f, -tr.y);
-        NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
         UIView *sbv = [self statusBarViewForUnlockAnim];
         // Require a clear higher swipe up (125pt, or purposeful fast flick >= 75pt)
         BOOL shouldUnlock = (pan.state == UIGestureRecognizerStateEnded) &&
@@ -3980,12 +4090,6 @@ static UIImage *LM18ClearXIconImage(void) {
                     self.expandedBackdropView.alpha = 0.0f;
                     self.expandedDimView.alpha = 0.0f;
                 }
-                if (!self.isExpanded) {
-                    for (UIView *nv in nViews) {
-                        nv.transform = offTop;
-                        nv.alpha = 0.0f;
-                    }
-                }
                 if (sbv) {
                     sbv.transform = CGAffineTransformMakeTranslation(0.0f, -64.0f);
                     sbv.alpha = 0.0f;
@@ -3995,6 +4099,7 @@ static UIImage *LM18ClearXIconImage(void) {
                 self.isCurtainUnlocking = NO;
                 self.lockContainer.hidden = YES;
                 self.notifHeaderBar.hidden = YES;
+                self.notifTableView.hidden = YES;
                 [self resetNotificationScrollAnimated:NO];
                 self.lockContainer.transform = CGAffineTransformIdentity;
                 self.lockContainer.alpha = 1.0f;
@@ -4008,13 +4113,8 @@ static UIImage *LM18ClearXIconImage(void) {
                 self.widgetsRowView.alpha = 1.0f;
                 self.isExpanded = NO;
                 [self.cardView setExpandedMode:NO animated:NO];
-                for (UIView *nv in nViews) {
-                    nv.transform = CGAffineTransformIdentity;
-                    nv.alpha = 1.0f;
-                    nv.userInteractionEnabled = YES;
-                }
                 // Fade Status Bar smoothly back in at top of Home Screen / Passcode!
-                [self resetNotificationScrollAnimated:NO];
+                [self resetNotificationViewsTransforms];
                 [self resetStatusBarTransformAnimated:YES];
             });
 
@@ -4033,12 +4133,6 @@ static UIImage *LM18ClearXIconImage(void) {
                     self.expandedArtShadow.alpha = 1.0f;
                     self.expandedBackdropView.alpha = 1.0f;
                     self.expandedDimView.alpha = 1.0f;
-                }
-                if (!self.isExpanded) {
-                    for (UIView *nv in nViews) {
-                        nv.transform = CGAffineTransformIdentity;
-                        nv.alpha = 1.0f;
-                    }
                 }
                 if (sbv) {
                     sbv.transform = CGAffineTransformIdentity;
@@ -4386,18 +4480,9 @@ static UIImage *LM18ClearXIconImage(void) {
         return;
     }
     if (visible) {
-        self.userHasScrolledNotifs = NO;
-        self.notifScrollOffset = 0.0f;
+        [self resetNotificationScrollAnimated:NO];
         [self layoutForAwayView:self.awayView];
         self.cardView.hidden = NO;
-        __weak LM18LockController *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            LM18LockController *ss = weakSelf;
-            if (ss && ss.awayView && !ss.isExpanded && ![ss isUnlockSuppressed]) {
-                UIView *bv = [ss bulletinListViewInAwayView:ss.awayView];
-                if (bv) [ss enforceBulletinTableLayoutInView:bv];
-            }
-        });
         if (!animated) {
             self.cardView.alpha = 1.0f;
             self.cardView.transform = CGAffineTransformIdentity;
@@ -4456,6 +4541,7 @@ static UIImage *LM18ClearXIconImage(void) {
     if (widTickCount >= 5) {
         widTickCount = 0;
         [self.widgetsRowView refreshWidgets];
+        [self refreshNotificationTimestamps];
     }
 }
 
@@ -4492,10 +4578,9 @@ static UIImage *LM18ClearXIconImage(void) {
 
     CGRect sb = (self.awayView && self.awayView.bounds.size.width >= 100.0f) ? self.awayView.bounds : [UIScreen mainScreen].bounds;
     BOOL hasNotifs = [self hasVisibleNotificationsInAwayView:self.awayView];
-    NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
 
     if (expanded) {
-        BOOL hadNotifHeader = (self.notifHeaderBar && !self.notifHeaderBar.hidden);
+        BOOL hadNotifs = (hasNotifs && !self.passcodeActive);
         [self resetNotificationScrollAnimated:NO];
         CGRect preCardFrame = self.cardView.frame;
         [self layoutForAwayView:self.awayView];
@@ -4512,10 +4597,7 @@ static UIImage *LM18ClearXIconImage(void) {
         self.expandedArtShadow.alpha = 1.0f;
         self.expandedBackdropView.alpha = 1.0f;
         self.expandedDimView.alpha = 1.0f;
-
-        for (UIView *nv in nViews) {
-            nv.userInteractionEnabled = NO;
-        }
+        if (self.notifTableView) self.notifTableView.userInteractionEnabled = NO;
 
         if (!animated) {
             self.expandedOverlay.alpha = 1.0f;
@@ -4527,18 +4609,26 @@ static UIImage *LM18ClearXIconImage(void) {
                 self.notifHeaderBar.alpha = 0.0f;
                 self.notifHeaderBar.hidden = YES;
             }
-            for (UIView *nv in nViews) {
-                nv.alpha = 0.0f;
-                nv.transform = CGAffineTransformMakeTranslation(0.0f, 18.0f);
+            if (self.notifTableView) {
+                self.notifTableView.alpha = 0.0f;
+                self.notifTableView.transform = CGAffineTransformMakeTranslation(0.0f, 18.0f);
+                self.notifTableView.hidden = YES;
             }
             return;
         }
 
-        // Glide card smoothly down from its notification-docked position to under the big cover
+        // Glide card smoothly down from its notification-docked position while fading notifications out cleanly
         self.cardView.frame = preCardFrame;
-        if (hadNotifHeader && self.notifHeaderBar) {
-            self.notifHeaderBar.hidden = NO;
-            self.notifHeaderBar.alpha = 1.0f;
+        if (hadNotifs) {
+            if (self.notifHeaderBar) {
+                self.notifHeaderBar.hidden = NO;
+                self.notifHeaderBar.alpha = 1.0f;
+            }
+            if (self.notifTableView) {
+                self.notifTableView.hidden = NO;
+                self.notifTableView.alpha = 1.0f;
+                self.notifTableView.transform = CGAffineTransformIdentity;
+            }
         }
         self.expandedOverlay.alpha = 0.0f;
         self.expandedArtShadow.transform = CGAffineTransformConcat(
@@ -4551,24 +4641,32 @@ static UIImage *LM18ClearXIconImage(void) {
             self.cardView.frame = targetExpandedCardFrame;
             if (expandedBg) [self.cardView updateBackdropImage:expandedBg screenBounds:sb];
             if (self.notifHeaderBar) self.notifHeaderBar.alpha = 0.0f;
-            for (UIView *nv in nViews) {
-                nv.alpha = 0.0f;
-                nv.transform = CGAffineTransformMakeTranslation(0.0f, 18.0f);
+            if (self.notifTableView) {
+                self.notifTableView.alpha = 0.0f;
+                self.notifTableView.transform = CGAffineTransformMakeTranslation(0.0f, 18.0f);
             }
         }, ^(BOOL finished) {
-            if (self.isExpanded && self.notifHeaderBar) {
-                self.notifHeaderBar.hidden = YES;
+            if (self.isExpanded) {
+                if (self.notifHeaderBar) self.notifHeaderBar.hidden = YES;
+                if (self.notifTableView) self.notifTableView.hidden = YES;
             }
         });
     } else {
         [self.cardView setExpandedMode:NO animated:animated];
         CGRect targetCollapsedCardFrame = [self targetCardFrameForBounds:sb hasNotifs:hasNotifs expanded:NO];
-        for (UIView *nv in nViews) {
-            nv.userInteractionEnabled = YES;
-        }
-        if (hasNotifs && !self.passcodeActive && self.notifHeaderBar) {
-            self.notifHeaderBar.hidden = NO;
-            if (animated) self.notifHeaderBar.alpha = 0.0f;
+        if (hasNotifs && !self.passcodeActive) {
+            if (self.notifHeaderBar) {
+                self.notifHeaderBar.hidden = NO;
+                if (animated) self.notifHeaderBar.alpha = 0.0f;
+            }
+            if (self.notifTableView) {
+                self.notifTableView.hidden = NO;
+                self.notifTableView.userInteractionEnabled = YES;
+                if (animated) {
+                    self.notifTableView.alpha = 0.0f;
+                    self.notifTableView.transform = CGAffineTransformMakeTranslation(0.0f, 18.0f);
+                }
+            }
         }
 
         if (!animated) {
@@ -4582,9 +4680,11 @@ static UIImage *LM18ClearXIconImage(void) {
                 self.notifHeaderBar.alpha = 1.0f;
                 self.notifHeaderBar.hidden = (!hasNotifs || self.passcodeActive);
             }
-            for (UIView *nv in nViews) {
-                nv.alpha = 1.0f;
-                nv.transform = CGAffineTransformIdentity;
+            if (self.notifTableView) {
+                self.notifTableView.alpha = 1.0f;
+                self.notifTableView.transform = CGAffineTransformIdentity;
+                self.notifTableView.hidden = (!hasNotifs || self.passcodeActive);
+                self.notifTableView.userInteractionEnabled = (hasNotifs && !self.passcodeActive);
             }
             [self layoutForAwayView:self.awayView];
             return;
@@ -4598,12 +4698,12 @@ static UIImage *LM18ClearXIconImage(void) {
                 CGAffineTransformMakeTranslation(0.0f, 26.0f));
             self.cardView.frame = targetCollapsedCardFrame;
             if (self.cachedWallpaperBlur) [self.cardView updateBackdropImage:self.cachedWallpaperBlur screenBounds:sb];
-            if (hasNotifs && !self.passcodeActive && self.notifHeaderBar) {
-                self.notifHeaderBar.alpha = 1.0f;
-            }
-            for (UIView *nv in nViews) {
-                nv.alpha = 1.0f;
-                nv.transform = CGAffineTransformIdentity;
+            if (hasNotifs && !self.passcodeActive) {
+                if (self.notifHeaderBar) self.notifHeaderBar.alpha = 1.0f;
+                if (self.notifTableView) {
+                    self.notifTableView.alpha = 1.0f;
+                    self.notifTableView.transform = CGAffineTransformIdentity;
+                }
             }
         }, ^(BOOL finished) {
             if (!self.isExpanded) {
@@ -4619,213 +4719,121 @@ static UIImage *LM18ClearXIconImage(void) {
     [self setExpanded:NO animated:YES];
 }
 
-#pragma mark - iOS 18 Notification Actions (Tap to Open, Swipe Left to Clear, Clear All X)
+#pragma mark - iOS 18 Notification Actions (Tap to Open, Swipe Left to Delete, Clear All X)
 
-- (UITableView *)tableViewContainingCell:(UIView *)cell {
-    UIView *v = cell ? cell.superview : nil;
-    int guard = 0;
-    while (v && guard < 6) {
-        if ([v isKindOfClass:[UITableView class]]) return (UITableView *)v;
-        v = v.superview;
-        guard++;
-    }
-    return nil;
+- (void)launchBundleIdentifier:(NSString *)bundleID {
+    if (bundleID.length == 0) return;
+    NSString *launchID = [bundleID copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIApplication *sb = [UIApplication sharedApplication];
+        if (sb && [sb respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
+            [(SpringBoard *)sb launchApplicationWithIdentifier:launchID suspended:NO];
+            return;
+        }
+        Class appCtrlCls = NSClassFromString(@"SBApplicationController");
+        Class uiCtrlCls = NSClassFromString(@"SBUIController");
+        if (appCtrlCls && uiCtrlCls && [appCtrlCls respondsToSelector:@selector(sharedInstance)] && [uiCtrlCls respondsToSelector:@selector(sharedInstance)]) {
+            SBApplication *app = [[appCtrlCls sharedInstance] applicationWithDisplayIdentifier:launchID];
+            SBUIController *uic = [uiCtrlCls sharedInstance];
+            if (app && [uic respondsToSelector:@selector(activateApplicationAnimated:)]) {
+                [uic activateApplicationAnimated:app];
+            }
+        }
+    });
 }
 
-- (id)listItemForCell:(UIView *)cell {
-    SBAwayBulletinListController *blc = gLM18BulletinListController;
-    if (!blc || !cell) return nil;
-    NSArray *arr = nil;
-    @try {
-        id items = [blc valueForKey:@"_listItems"];
-        if ([items isKindOfClass:[NSArray class]]) arr = (NSArray *)items;
-    } @catch (NSException *e) {
-    }
-    if (!arr || arr.count == 0) return nil;
+- (void)notifCardCellDidTap:(LM18NotifCardCell *)cell {
+    if (!cell || !self.notifTableView || !gLM18UnreadNotifs) return;
+    NSIndexPath *ip = [self.notifTableView indexPathForCell:cell];
+    if (!ip || ip.row < 0 || ip.row >= (NSInteger)gLM18UnreadNotifs.count) return;
 
-    if ([cell isKindOfClass:[UITableViewCell class]]) {
-        UITableView *tv = [self tableViewContainingCell:cell];
-        if (tv) {
-            NSIndexPath *ip = [tv indexPathForCell:(UITableViewCell *)cell];
-            if (ip && ip.row >= 0 && ip.row < (NSInteger)arr.count) {
-                return [arr objectAtIndex:(NSUInteger)ip.row];
-            }
-        }
-    }
-    // Fallback for single floating 1st notification cell (SBAwayBulletinFloatingCell)
-    return [arr objectAtIndex:0];
-}
+    NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)ip.row];
+    NSString *secID = [[entry objectForKey:@"sectionID"] copy];
+    id b = [entry objectForKey:@"bulletin"];
 
-- (void)removeBulletinsOfListItem:(id)item {
-    SBAwayBulletinListController *blc = LM18ResolveAwayBulletinListController(self.awayView);
-    if (!blc || !item) return;
-
-    id obs = nil;
-    @try {
-        obs = [blc valueForKey:@"_observer"];
-    } @catch (NSException *e) {
-    }
-
-    NSMutableArray *bulletins = [NSMutableArray array];
-    @try {
-        if ([item respondsToSelector:@selector(bulletins)]) {
-            NSArray *arr = [(LM18BulletinItemStub *)item bulletins];
-            if ([arr isKindOfClass:[NSArray class]] && arr.count > 0) {
-                [bulletins addObjectsFromArray:arr];
-            }
-        }
-        if (bulletins.count == 0 && [item respondsToSelector:@selector(activeBulletin)]) {
-            id b = [(LM18BulletinItemStub *)item activeBulletin];
-            if (b) [bulletins addObject:b];
-        }
-    } @catch (NSException *e) {
-    }
-
-    gLM18UserExplicitlyRemoving = YES;
-    for (id b in bulletins) {
-        LM18RemovePersistentBulletin(b);
-        NSString *secID = nil;
-        @try {
-            if ([b respondsToSelector:@selector(sectionID)]) secID = [(LM18BulletinStub *)b sectionID];
-            if (secID.length == 0 && [b respondsToSelector:@selector(section)]) secID = [(LM18BulletinStub *)b section];
-        } @catch (NSException *e) {
-        }
-        if (obs && secID.length > 0 && [obs respondsToSelector:@selector(clearBulletins:inSection:)]) {
-            @try {
-                [(LM18BBObserverStub *)obs clearBulletins:[NSSet setWithObject:b] inSection:secID];
-            } @catch (NSException *e) {
-            }
-        }
-        if ([blc respondsToSelector:@selector(observer:removeBulletin:)]) {
-            @try {
-                [blc observer:obs removeBulletin:b];
-            } @catch (NSException *e) {
-            }
-        }
-    }
-    gLM18UserExplicitlyRemoving = NO;
-}
-
-- (void)openNotificationForCell:(UIView *)cell {
-    id item = [self listItemForCell:cell];
-    if (!item) return;
-
-    // Tapping a notification to open its app marks it handled so it doesn't linger on next lock
-    @try {
-        if ([item respondsToSelector:@selector(bulletins)]) {
-            NSArray *bs = [(LM18BulletinItemStub *)item bulletins];
-            if ([bs isKindOfClass:[NSArray class]]) {
-                for (id b in bs) LM18RemovePersistentBulletin(b);
-            }
-        }
-        if ([item respondsToSelector:@selector(activeBulletin)]) {
-            id ab = [(LM18BulletinItemStub *)item activeBulletin];
-            if (ab) LM18RemovePersistentBulletin(ab);
-        }
-    } @catch (NSException *e) {
-    }
-
-    NSString *bundleID = nil;
-    id actionCtx = nil;
-    @try {
-        if ([item respondsToSelector:@selector(actionContext)]) {
-            actionCtx = [(LM18BulletinItemStub *)item actionContext];
-        }
-        id b = [item respondsToSelector:@selector(activeBulletin)] ? [(LM18BulletinItemStub *)item activeBulletin] : nil;
-        if (b) {
-            if ([b respondsToSelector:@selector(sectionID)]) bundleID = [(LM18BulletinStub *)b sectionID];
-            if (bundleID.length == 0 && [b respondsToSelector:@selector(section)]) bundleID = [(LM18BulletinStub *)b section];
-        }
-    } @catch (NSException *e) {
-    }
+    [gLM18UnreadNotifs removeObjectAtIndex:(NSUInteger)ip.row];
+    LM18ClearBulletinFromSystemObservers(b, secID);
+    [self.notifTableView reloadData];
+    if (self.awayView) [self layoutForAwayView:self.awayView];
 
     gLM18OpeningNotification = YES;
     if ([self isPasscodeEnabledOnDevice]) {
-        Class acCls = NSClassFromString(@"SBAwayController");
-        SBAwayController *ac = (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)])
-            ? [acCls sharedAwayControllerIfExists] : nil;
-        if (ac && actionCtx && [ac respondsToSelector:@selector(setUnlockActionContext:)]) {
-            [ac setUnlockActionContext:actionCtx];
-        }
+        self.pendingLaunchBundleID = secID;
         [self performSilentNativeUnlock];
         return;
     }
 
+    self.pendingLaunchBundleID = nil;
     [self handleUnlockStarting];
     [self performSilentNativeUnlock];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         gLM18OpeningNotification = NO;
     });
-    if (bundleID.length > 0) {
-        NSString *launchID = [bundleID copy];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            UIApplication *sb = [UIApplication sharedApplication];
-            if (sb && [sb respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
-                [(SpringBoard *)sb launchApplicationWithIdentifier:launchID suspended:NO];
-                return;
-            }
-            Class appCtrlCls = NSClassFromString(@"SBApplicationController");
-            Class uiCtrlCls = NSClassFromString(@"SBUIController");
-            if (appCtrlCls && uiCtrlCls && [appCtrlCls respondsToSelector:@selector(sharedInstance)] && [uiCtrlCls respondsToSelector:@selector(sharedInstance)]) {
-                SBApplication *app = [[appCtrlCls sharedInstance] applicationWithDisplayIdentifier:launchID];
-                SBUIController *uic = [uiCtrlCls sharedInstance];
-                if (app && [uic respondsToSelector:@selector(activateApplicationAnimated:)]) {
-                    [uic activateApplicationAnimated:app];
-                }
-            }
-        });
-    }
+    [self launchBundleIdentifier:secID];
 }
 
-- (void)deleteNotificationForCell:(UIView *)cell {
-    id item = [self listItemForCell:cell];
-    if (item) {
-        [self removeBulletinsOfListItem:item];
+- (void)notifCardCellDidRequestDelete:(LM18NotifCardCell *)cell {
+    if (!cell || !self.notifTableView || !gLM18UnreadNotifs) return;
+    NSIndexPath *ip = [self.notifTableView indexPathForCell:cell];
+    if (!ip || ip.row < 0 || ip.row >= (NSInteger)gLM18UnreadNotifs.count) {
+        [cell resetSlideVisuals];
+        return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self handleBulletinLayoutChanged];
-    });
+
+    NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)ip.row];
+    NSString *secID = [entry objectForKey:@"sectionID"];
+    id b = [entry objectForKey:@"bulletin"];
+
+    [gLM18UnreadNotifs removeObjectAtIndex:(NSUInteger)ip.row];
+    LM18ClearBulletinFromSystemObservers(b, secID);
+
+    if (gLM18UnreadNotifs.count == 0) {
+        [self.notifTableView reloadData];
+        [self resetNotificationScrollAnimated:YES];
+    } else {
+        @try {
+            [self.notifTableView deleteRowsAtIndexPaths:[NSArray arrayWithObject:ip]
+                                       withRowAnimation:UITableViewRowAnimationFade];
+        } @catch (NSException *e) {
+            [self.notifTableView reloadData];
+        }
+    }
+    if (self.awayView) {
+        [self layoutForAwayView:self.awayView];
+    }
 }
 
 - (void)clearAllNotifications {
-    SBAwayBulletinListController *blc = gLM18BulletinListController;
-    if (!blc) return;
-    NSArray *snapshot = nil;
-    @try {
-        id items = [blc valueForKey:@"_listItems"];
-        if ([items isKindOfClass:[NSArray class]]) {
-            snapshot = [NSArray arrayWithArray:(NSArray *)items];
-        }
-    } @catch (NSException *e) {
-    }
-    if (snapshot.count == 0) return;
+    if (!gLM18UnreadNotifs || gLM18UnreadNotifs.count == 0) return;
+    NSArray *snapshot = [NSArray arrayWithArray:gLM18UnreadNotifs];
 
-    NSArray *nViews = [self notificationViewsInAwayView:self.awayView];
     LM18GentleUnlockAnimate(0.44, ^{
-        for (UIView *nv in nViews) {
-            nv.alpha = 0.0f;
-            nv.transform = CGAffineTransformMakeTranslation(0.0f, -14.0f);
+        if (self.notifTableView) {
+            self.notifTableView.alpha = 0.0f;
+            self.notifTableView.transform = CGAffineTransformMakeTranslation(0.0f, -14.0f);
         }
         if (self.notifHeaderBar) {
             self.notifHeaderBar.alpha = 0.0f;
         }
     }, ^(BOOL finished) {
-        LM18ClearAllPersistentBulletins();
-        for (id item in snapshot) {
-            [self removeBulletinsOfListItem:item];
+        for (NSDictionary *entry in snapshot) {
+            LM18ClearBulletinFromSystemObservers([entry objectForKey:@"bulletin"], [entry objectForKey:@"sectionID"]);
         }
-        for (UIView *nv in nViews) {
-            nv.transform = CGAffineTransformIdentity;
-            nv.alpha = 1.0f;
+        [gLM18UnreadNotifs removeAllObjects];
+        if (self.notifTableView) {
+            [self.notifTableView reloadData];
+            self.notifTableView.transform = CGAffineTransformIdentity;
+            self.notifTableView.alpha = 1.0f;
+            self.notifTableView.hidden = YES;
         }
         if (self.notifHeaderBar) {
             self.notifHeaderBar.alpha = 1.0f;
             self.notifHeaderBar.hidden = YES;
         }
         [self resetNotificationScrollAnimated:YES];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self handleBulletinLayoutChanged];
-        });
+        if (self.awayView) {
+            [self layoutForAwayView:self.awayView];
+        }
     });
 }
 
@@ -4844,27 +4852,23 @@ static UIImage *LM18ClearXIconImage(void) {
 #pragma mark - Lock Screen Lifecycle
 
 - (void)handleScreenWake {
-    if (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.40) {
-        return;
-    }
-    gLM18ScreenWasFullyOff = NO;
     BOOL wasAwake = self.isScreenAwake;
     self.unlockSuppressUntil = 0.0;
     self.isCurtainUnlocking = NO;
     self.isScreenAwake = YES;
-    if (!wasAwake) {
-        if (self.awayView) {
-            [self attachToAwayView:self.awayView];
-        }
-        [self scheduleRestorePersistentBulletins];
-    } else if (gLM18PersistentBulletins && gLM18PersistentBulletins.count > 0 && !self.notificationsActive) {
-        [self scheduleRestorePersistentBulletins];
+    if (!wasAwake && self.awayView) {
+        [self attachToAwayView:self.awayView];
+    } else {
+        LM18BootstrapUnreadFromNotificationCenter();
+        if (self.notifTableView) [self.notifTableView reloadData];
+        [self refreshNotificationTimestamps];
+        if (self.awayView) [self layoutForAwayView:self.awayView];
+        [self startClockTimer];
     }
 }
 
 - (void)handleScreenDim {
     self.isScreenAwake = NO;
-    gLM18ScreenWasFullyOff = YES;
     [self stopClockTimer];
     [self updateProgressTimerRunning:NO];
     [self setNotifScrollPerformanceMode:NO];
@@ -4888,6 +4892,7 @@ static UIImage *LM18ClearXIconImage(void) {
 
     self.lockContainer.hidden = YES;
     self.notifHeaderBar.hidden = YES;
+    self.notifTableView.hidden = YES;
     [self resetNotificationScrollAnimated:NO];
     self.cardView.alpha = 0.0f;
     self.cardView.hidden = YES;
@@ -4906,6 +4911,7 @@ static UIImage *LM18ClearXIconImage(void) {
 
 - (void)handleUnlockCancelled {
     gLM18OpeningNotification = NO;
+    self.pendingLaunchBundleID = nil;
     self.unlockSuppressUntil = 0.0;
     self.isCurtainUnlocking = NO;
     self.isScreenAwake = YES;
@@ -4922,15 +4928,27 @@ static UIImage *LM18ClearXIconImage(void) {
         self.expandedBackdropView.alpha = 1.0f;
         self.expandedDimView.alpha = 1.0f;
     }
+    if (self.notifTableView) [self.notifTableView reloadData];
     [self resetNotificationViewsTransforms];
     [self resetNotificationScrollAnimated:NO];
+    if (self.awayView) [self layoutForAwayView:self.awayView];
     [self updateOwnViewsVisibility];
     [self startClockTimer];
     [self refreshNowPlayingAnimated:YES];
 }
 
 - (void)handleUnlocked {
+    NSString *pendingID = [self.pendingLaunchBundleID copy];
+    self.pendingLaunchBundleID = nil;
     [self handleUnlockStarting];
+    if (pendingID.length > 0) {
+        [self launchBundleIdentifier:pendingID];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.60 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            gLM18OpeningNotification = NO;
+        });
+    } else {
+        gLM18OpeningNotification = NO;
+    }
 }
 
 - (void)handleDoubleTapHomeOnLockScreen {
@@ -5344,852 +5362,37 @@ static BOOL gLM18StatusBarLastChg = NO;
 
 %end
 
-static void LM18CleanStockNotificationChromeInView(UIView *root, UIView *keepCard, int depth) {
-    if (!root || depth > 4) return;
-    CGFloat superH = root.bounds.size.height;
-    for (UIView *sub in root.subviews) {
-        if (sub == keepCard || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904) continue;
-        if ([sub isKindOfClass:[UILabel class]]) continue;
-
-        NSString *cls = NSStringFromClass([sub class]);
-        BOOL isChromeClass = (cls &&
-            ([cls rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-             [cls rangeOfString:@"Gloss" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-             [cls rangeOfString:@"Separator" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-             [cls rangeOfString:@"Shadow" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-             [cls rangeOfString:@"Bezel" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-             [cls rangeOfString:@"Highlight" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-             [cls rangeOfString:@"Gradient" options:NSCaseInsensitiveSearch].location != NSNotFound));
-
-        if (isChromeClass) {
-            sub.hidden = YES;
-            sub.alpha = 0.0f;
-            continue;
-        }
-        if ([sub isKindOfClass:[UIImageView class]]) {
-            if (sub.bounds.size.width > 54.0f || sub.bounds.size.height <= 3.5f) {
-                sub.hidden = YES;
-                sub.alpha = 0.0f;
-            } else if (sub.bounds.size.width >= 20.0f && sub.bounds.size.height >= 20.0f) {
-                // Sleek 28x28pt rounded app icon vertically centered inside plump iOS 18 card!
-                CGFloat targetD = 28.0f;
-                CGPoint c = sub.center;
-                CGFloat cy = (superH >= 48.0f) ? (superH * 0.5f) : c.y;
-                if (fabsf((float)(sub.frame.size.width - targetD)) > 0.5f ||
-                    fabsf((float)(sub.frame.size.height - targetD)) > 0.5f ||
-                    fabsf((float)(c.y - cy)) > 1.0f) {
-                    sub.frame = CGRectMake(floorf((float)(c.x - targetD * 0.5f)),
-                                           floorf((float)(cy - targetD * 0.5f)),
-                                           targetD, targetD);
-                }
-                sub.contentMode = UIViewContentModeScaleAspectFit;
-                sub.layer.cornerRadius = 7.0f;
-                sub.clipsToBounds = YES;
-            }
-            continue;
-        }
-        if (sub.bounds.size.height <= 3.0f && sub.bounds.size.width > 60.0f) {
-            sub.hidden = YES;
-            sub.alpha = 0.0f;
-            continue;
-        }
-        sub.backgroundColor = [UIColor clearColor];
-        sub.layer.shadowOpacity = 0.0f;
-        sub.layer.borderWidth = 0.0f;
-        if (depth < 4) {
-            LM18CleanStockNotificationChromeInView(sub, keepCard, depth + 1);
-        }
-    }
-}
-
-static void LM18CollectLabelsInView(UIView *root, NSMutableArray *outLabels, int depth) {
-    if (!root || depth > 5) return;
-    for (UIView *sub in root.subviews) {
-        if (sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904 || sub.hidden) continue;
-        if ([sub isKindOfClass:[UILabel class]]) {
-            [outLabels addObject:sub];
-        } else {
-            LM18CollectLabelsInView(sub, outLabels, depth + 1);
-        }
-    }
-}
-
-static void LM18CenterNotificationContentInCell(UIView *cell) {
-    if (!cell || cell.bounds.size.width < 100.0f || cell.bounds.size.height < 30.0f) return;
-    UIView *card = [cell viewWithTag:180901];
-    if (card && !CGAffineTransformIsIdentity(card.transform)) return;
-
-    CGFloat w = cell.bounds.size.width;
-    CGFloat h = cell.bounds.size.height;
-    CGFloat cardCenterY = h * 0.5f;
-    CGFloat maxRightInCell = w - 18.0f; // 10pt inner right padding inside pill (w - 8)
-
-    NSMutableArray *allLabels = [NSMutableArray array];
-    LM18CollectLabelsInView(cell, allLabels, 0);
-
-    NSMutableArray *leftLabels = [NSMutableArray array];
-    NSMutableArray *rightLabels = [NSMutableArray array];
-    CGFloat rightMinX = maxRightInCell;
-
-    for (UILabel *lbl in allLabels) {
-        if (!lbl.superview || lbl.bounds.size.height < 4.0f) continue;
-        CGRect rInCell = [cell convertRect:lbl.frame fromView:lbl.superview];
-        if (rInCell.origin.x > maxRightInCell * 0.48f) {
-            [rightLabels addObject:lbl];
-        } else if (lbl.text.length > 0) {
-            [leftLabels addObject:lbl];
-        }
-    }
-
-    // 1. Align & vertically center right-side timestamp ("bây giờ" / "1 phút trước") dead-center in card!
-    for (UILabel *lbl in rightLabels) {
-        CGRect f = lbl.frame;
-        CGRect rInCell = [cell convertRect:f fromView:lbl.superview];
-        CGFloat dx = 0.0f;
-        if (rInCell.origin.x + rInCell.size.width > maxRightInCell) {
-            dx = maxRightInCell - (rInCell.origin.x + rInCell.size.width);
-        }
-        CGFloat targetYInCell = floorf((float)(cardCenterY - rInCell.size.height * 0.5f));
-        CGFloat dy = targetYInCell - rInCell.origin.y;
-        if (fabsf((float)dx) > 0.5f || fabsf((float)dy) > 0.5f) {
-            f.origin.x += dx;
-            f.origin.y += dy;
-            lbl.frame = f;
-        }
-        CGRect newR = [cell convertRect:lbl.frame fromView:lbl.superview];
-        if (newR.origin.x < rightMinX) rightMinX = newR.origin.x;
-    }
-
-    // 2. Clamp left text width safely and vertically center the entire left text group (title + message) in card!
-    CGFloat leftLimitX = (rightLabels.count > 0) ? MAX(120.0f, rightMinX - 8.0f) : maxRightInCell;
-    CGFloat minY = 9999.0f;
-    CGFloat maxY = -9999.0f;
-    for (UILabel *lbl in leftLabels) {
-        CGRect f = lbl.frame;
-        CGRect rInCell = [cell convertRect:f fromView:lbl.superview];
-        if (rInCell.origin.x + rInCell.size.width > leftLimitX) {
-            f.size.width = MAX(40.0f, leftLimitX - rInCell.origin.x);
-            lbl.frame = f;
-            rInCell = [cell convertRect:lbl.frame fromView:lbl.superview];
-        }
-        if (rInCell.origin.y < minY) minY = rInCell.origin.y;
-        if (rInCell.origin.y + rInCell.size.height > maxY) maxY = rInCell.origin.y + rInCell.size.height;
-    }
-
-    if (leftLabels.count > 0 && maxY > minY) {
-        CGFloat groupH = maxY - minY;
-        CGFloat desiredMinY = MAX(7.0f, floorf((float)((h - groupH) * 0.5f)));
-        CGFloat shiftY = desiredMinY - minY;
-        if (fabsf((float)shiftY) > 0.5f) {
-            for (UILabel *lbl in leftLabels) {
-                CGRect f = lbl.frame;
-                f.origin.y += shiftY;
-                lbl.frame = f;
-            }
-        }
-    }
-}
-
-static void LM18CenterAppIconsInCell(UIView *root, UIView *cell, int depth) {
-    if (!root || !cell || depth > 4) return;
-    CGFloat h = cell.bounds.size.height;
-    for (UIView *sub in root.subviews) {
-        if (sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904 || sub.hidden) continue;
-        if ([sub isKindOfClass:[UIImageView class]]) {
-            if (sub.bounds.size.width >= 20.0f && sub.bounds.size.width <= 54.0f &&
-                sub.bounds.size.height >= 20.0f && sub.bounds.size.height <= 54.0f) {
-                CGFloat targetD = 28.0f;
-                CGPoint cellMidInSuper = [sub.superview convertPoint:CGPointMake(0.0f, h * 0.5f) fromView:cell];
-                CGFloat cy = cellMidInSuper.y;
-                CGFloat cx = sub.center.x;
-                CGRect targetF = CGRectMake(floorf((float)(cx - targetD * 0.5f)),
-                                            floorf((float)(cy - targetD * 0.5f)),
-                                            targetD, targetD);
-                if (fabsf((float)(sub.frame.origin.y - targetF.origin.y)) > 0.5f ||
-                    fabsf((float)(sub.frame.size.width - targetD)) > 0.5f) {
-                    sub.frame = targetF;
-                }
-                sub.contentMode = UIViewContentModeScaleAspectFit;
-                sub.layer.cornerRadius = 7.0f;
-                sub.clipsToBounds = YES;
-            }
-        } else {
-            LM18CenterAppIconsInCell(sub, cell, depth + 1);
-        }
-    }
-}
-
-// ============================================================================
-// Notification Card Interactive Handler (Tap to Open + Swipe Left to Delete)
-// ============================================================================
-@interface LM18NotifCellGestureHandler : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, weak) UIView *cell;
-@property (nonatomic, strong) UIPanGestureRecognizer *swipePan;
-@property (nonatomic, strong) UITapGestureRecognizer *tapGR;
-@property (nonatomic, assign) BOOL isSliding;
-- (id)initWithCell:(UIView *)cell;
-@end
-
-static char kLM18NotifGestureKey;
-
-static BOOL LM18IsCellSliding(UIView *cell) {
-    if (!cell) return NO;
-    LM18NotifCellGestureHandler *h = objc_getAssociatedObject(cell, &kLM18NotifGestureKey);
-    return (h != nil && h.isSliding);
-}
-
-@implementation LM18NotifCellGestureHandler
-
-- (id)initWithCell:(UIView *)cell {
-    self = [super init];
-    if (self) {
-        self.cell = cell;
-        self.swipePan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onCellSwipe:)];
-        self.swipePan.delegate = self;
-        self.swipePan.cancelsTouchesInView = YES;
-        [cell addGestureRecognizer:self.swipePan];
-
-        self.tapGR = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onCellTap:)];
-        self.tapGR.delegate = self;
-        self.tapGR.cancelsTouchesInView = NO;
-        [self.tapGR requireGestureRecognizerToFail:self.swipePan];
-        [cell addGestureRecognizer:self.tapGR];
-    }
-    return self;
-}
-
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gr {
-    if (gr == self.swipePan && self.cell) {
-        CGPoint vel = [self.swipePan velocityInView:self.cell];
-        // Strictly horizontal leftward swipe so vertical UITableView scrolling stays 100% smooth!
-        return (vel.x < -12.0f && fabsf((float)vel.x) > fabsf((float)vel.y) * 1.35f);
-    }
-    return YES;
-}
-
-- (void)applyHorizontalSlide:(CGFloat)dx toCell:(UIView *)c {
-    UIView *delPill = [c viewWithTag:180902];
-    CGAffineTransform tf = (fabsf((float)dx) > 0.5f) ? CGAffineTransformMakeTranslation(dx, 0.0f) : CGAffineTransformIdentity;
-    // Slide EVERY subview of the cell (card, contentView, timestamp "bây giờ", accessories)
-    // as one solid unit!
-    for (UIView *sub in c.subviews) {
-        if (sub == delPill || sub.tag == 180902) continue;
-        sub.transform = tf;
-    }
-    // Expand the red "Xóa" pill strictly in the gap to the RIGHT of the sliding card's trailing edge
-    // (6pt gap between card & red pill -> ZERO overlap with "bây giờ" at any swipe distance!)
-    if (delPill) {
-        CGFloat w = c.bounds.size.width;
-        CGFloat h = c.bounds.size.height;
-        CGFloat cardH = MAX(52.0f, h - 7.0f);
-        CGFloat gap = MAX(0.0f, -dx);
-        CGFloat pillW = MAX(0.0f, gap - 6.0f);
-        CGFloat pillX = (w - 8.0f) - pillW;
-        delPill.clipsToBounds = YES;
-        delPill.frame = CGRectMake(pillX, 3.5f, pillW, cardH);
-        UIView *delLbl = [delPill viewWithTag:180903];
-        if (delLbl) {
-            delLbl.frame = delPill.bounds;
-            delLbl.alpha = MAX(0.0f, MIN(1.0f, (pillW - 26.0f) / 28.0f));
-        }
-        CGFloat reveal = MAX(0.0f, MIN(1.0f, (pillW - 4.0f) / 18.0f));
-        delPill.alpha = reveal;
-        delPill.hidden = (pillW <= 4.0f);
-    }
-}
-
-- (void)onCellTap:(UITapGestureRecognizer *)tap {
-    if (tap.state != UIGestureRecognizerStateEnded || !self.cell) return;
-    LM18RestartLockScreenDimTimer();
-    UIView *c = self.cell;
-    UIView *card = [c viewWithTag:180901];
-    if (card) {
-        [UIView animateWithDuration:0.08 animations:^{
-            card.transform = CGAffineTransformMakeScale(0.97f, 0.97f);
-        } completion:^(BOOL finished) {
-            card.transform = CGAffineTransformIdentity;
-            [[LM18LockController sharedController] openNotificationForCell:c];
-        }];
+static void LM18RunOnMainSyncOrAsync(void (^block)(void)) {
+    if (!block) return;
+    if ([NSThread isMainThread]) {
+        block();
     } else {
-        [[LM18LockController sharedController] openNotificationForCell:c];
+        dispatch_async(dispatch_get_main_queue(), block);
     }
-}
-
-- (void)onCellSwipe:(UIPanGestureRecognizer *)pan {
-    UIView *c = self.cell;
-    if (!c) return;
-    CGPoint tr = [pan translationInView:c];
-    CGPoint vel = [pan velocityInView:c];
-    CGFloat w = MAX(280.0f, c.bounds.size.width);
-
-    if (pan.state == UIGestureRecognizerStateBegan) {
-        LM18RestartLockScreenDimTimer();
-        self.isSliding = YES;
-        return;
-    }
-    if (pan.state == UIGestureRecognizerStateChanged) {
-        self.isSliding = YES;
-        CGFloat dx = MIN(0.0f, tr.x);
-        [self applyHorizontalSlide:dx toCell:c];
-        return;
-    }
-    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
-        CGFloat dx = MIN(0.0f, tr.x);
-        BOOL shouldDelete = (pan.state == UIGestureRecognizerStateEnded) &&
-                            (dx <= -88.0f || (vel.x <= -520.0f && dx <= -40.0f));
-        if (shouldDelete) {
-            self.isSliding = YES;
-            LM18GentleUnlockAnimate(0.48, ^{
-                [self applyHorizontalSlide:-w toCell:c];
-                c.alpha = 0.0f;
-            }, ^(BOOL finished) {
-                [self applyHorizontalSlide:0.0f toCell:c];
-                c.alpha = 1.0f;
-                self.isSliding = NO;
-                [[LM18LockController sharedController] deleteNotificationForCell:c];
-            });
-        } else {
-            self.isSliding = YES;
-            LM18GentleUnlockAnimate(0.42, ^{
-                [self applyHorizontalSlide:0.0f toCell:c];
-            }, ^(BOOL finished) {
-                self.isSliding = NO;
-            });
-        }
-    }
-}
-
-@end
-
-static void LM18EnsureNotifCellGestures(UIView *cell) {
-    if (!cell) return;
-    LM18NotifCellGestureHandler *h = objc_getAssociatedObject(cell, &kLM18NotifGestureKey);
-    if (!h) {
-        h = [[LM18NotifCellGestureHandler alloc] initWithCell:cell];
-        objc_setAssociatedObject(cell, &kLM18NotifGestureKey, h, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-}
-
-static void LM18StyleNotificationCell(UIView *cell) {
-    if (!cell || LM18IsCellSliding(cell)) return;
-    CGFloat w = cell.bounds.size.width;
-    CGFloat h = cell.bounds.size.height;
-    if (w < 100.0f || h < 20.0f) return;
-
-    cell.backgroundColor = [UIColor clearColor];
-    cell.layer.shadowOpacity = 0.0f;
-    cell.layer.borderWidth = 0.0f;
-    BOOL isTableCell = [cell isKindOfClass:[UITableViewCell class]];
-    UITableViewCell *tc = isTableCell ? (UITableViewCell *)cell : nil;
-    if (tc) {
-        tc.contentView.backgroundColor = [UIColor clearColor];
-        tc.selectionStyle = UITableViewCellSelectionStyleNone;
-        if (tc.backgroundView) {
-            tc.backgroundView.hidden = YES;
-            tc.backgroundView.alpha = 0.0f;
-        }
-    }
-
-    // Red rounded "Xóa" pill tucked behind right side (revealed on swipe-left!)
-    UIView *delPill = [cell viewWithTag:180902];
-    if (!delPill) {
-        delPill = [[UIView alloc] initWithFrame:CGRectZero];
-        delPill.tag = 180902;
-        delPill.userInteractionEnabled = NO;
-        delPill.backgroundColor = [UIColor colorWithRed:1.0f green:0.23f blue:0.19f alpha:0.92f];
-        delPill.layer.cornerRadius = 19.0f;
-        delPill.alpha = 0.0f;
-        delPill.hidden = YES;
-
-        UILabel *delLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-        delLbl.tag = 180903;
-        delLbl.backgroundColor = [UIColor clearColor];
-        delLbl.textColor = [UIColor whiteColor];
-        delLbl.textAlignment = NSTextAlignmentCenter;
-        delLbl.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:13.5f];
-        if (!delLbl.font) delLbl.font = [UIFont boldSystemFontOfSize:13.5f];
-        delLbl.text = LM18IsVietnamese() ? @"X\u00f3a" : @"Clear";
-        [delPill addSubview:delLbl];
-        [cell insertSubview:delPill atIndex:0];
-    }
-    CGFloat cardH = MAX(52.0f, h - 7.0f);
-
-    // Plump iOS 18 frosted notification pill card
-    UIView *card = [cell viewWithTag:180901];
-    if (!card) {
-        card = [[UIView alloc] initWithFrame:CGRectZero];
-        card.tag = 180901;
-        card.userInteractionEnabled = NO;
-        card.backgroundColor = [UIColor colorWithRed:0.09f green:0.09f blue:0.12f alpha:0.68f];
-        card.layer.cornerRadius = 19.0f;
-        card.layer.borderWidth = 0.5f;
-        card.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.20f].CGColor;
-        [cell insertSubview:card atIndex:1];
-    }
-    if (CGAffineTransformIsIdentity(card.transform)) {
-        card.frame = CGRectMake(8.0f, 3.5f, w - 16.0f, cardH);
-        delPill.frame = CGRectMake(w - 8.0f, 3.5f, 0.0f, cardH);
-        delPill.hidden = YES;
-        delPill.alpha = 0.0f;
-        cell.alpha = 1.0f;
-    }
-    if (cell.subviews.count > 0 && [cell.subviews objectAtIndex:0] != delPill) {
-        [cell sendSubviewToBack:delPill];
-    }
-
-    // Clean stock glossy backgrounds & dividers cleanly at all subview levels
-    LM18CleanStockNotificationChromeInView(cell, card, 0);
-
-    // Match 1st floating alert cell (SBAwayBulletinFloatingCell) visually 1:1 with standard List Mode cards:
-    // add crisp right-aligned "bây giờ" timestamp and use balanced top offset (floating cells already have built-in top inset!)
-    Class floatCls = NSClassFromString(@"SBAwayBulletinFloatingCell");
-    BOOL isFloatingCell = (floatCls && [cell isKindOfClass:floatCls]);
-    UILabel *floatTimeLbl = (UILabel *)[cell viewWithTag:180904];
-    if (isFloatingCell) {
-        if (!floatTimeLbl) {
-            floatTimeLbl = [[UILabel alloc] initWithFrame:CGRectZero];
-            floatTimeLbl.tag = 180904;
-            floatTimeLbl.backgroundColor = [UIColor clearColor];
-            floatTimeLbl.textColor = [UIColor colorWithWhite:1.0f alpha:0.90f];
-            floatTimeLbl.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.35f];
-            floatTimeLbl.shadowOffset = CGSizeMake(0.0f, 1.0f);
-            floatTimeLbl.textAlignment = NSTextAlignmentRight;
-            floatTimeLbl.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:12.5f];
-            if (!floatTimeLbl.font) floatTimeLbl.font = [UIFont boldSystemFontOfSize:12.5f];
-            floatTimeLbl.text = LM18IsVietnamese() ? @"b\u00e2y gi\u1edd" : @"now";
-            floatTimeLbl.userInteractionEnabled = NO;
-            [cell addSubview:floatTimeLbl];
-        }
-        floatTimeLbl.hidden = NO;
-        if (CGAffineTransformIsIdentity(floatTimeLbl.transform)) {
-            floatTimeLbl.frame = CGRectMake(w - 18.0f - 66.0f, 14.0f, 66.0f, 16.0f);
-        }
-    } else if (floatTimeLbl) {
-        floatTimeLbl.hidden = YES;
-    }
-
-    // On iOS 6 SBAwayBulletinCell, title ("Discord"), message, and timestamp ("bây giờ") are drawn
-    // directly by SBBulletinCellContentViewBase's drawRect: near the top of contentView (~y=5..40pt).
-    // Shifting contentView down by +8.5pt (or +2pt on SBAwayBulletinFloatingCell which already has top padding)
-    // vertically centers all drawn text inside the plump 64pt glass pill, while LM18CenterAppIconsInCell keeps the 28x28 icon dead-center!
-    CGFloat innerW = isFloatingCell ? (w - 86.0f) : (w - 24.0f);
-    CGFloat textTopPad = isFloatingCell ? 2.0f : ((h >= 70.0f) ? 10.0f : 8.5f);
-    if (tc && CGAffineTransformIsIdentity(tc.contentView.transform)) {
-        tc.contentView.frame = CGRectMake(8.0f, textTopPad, innerW, MAX(40.0f, h - textTopPad));
-        tc.contentView.clipsToBounds = YES;
-        for (UIView *sub in tc.contentView.subviews) {
-            if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904 || sub.hidden) continue;
-            if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
-            CGRect sf = sub.frame;
-            BOOL mod = NO;
-            if (sf.origin.x + sf.size.width > innerW + 0.5f) {
-                sf.size.width = MAX(60.0f, innerW - sf.origin.x);
-                mod = YES;
-            }
-            if (sf.size.height > h - textTopPad + 0.5f) {
-                sf.size.height = MAX(40.0f, h - textTopPad);
-                mod = YES;
-            }
-            if (mod) {
-                sub.frame = sf;
-                [sub setNeedsLayout];
-                [sub setNeedsDisplay];
-            }
-        }
-    }
-    for (UIView *sub in cell.subviews) {
-        if (sub == card || sub.tag == 180901 || sub.tag == 180902 || sub.tag == 180903 || sub.tag == 180904 || sub == tc.contentView || sub.hidden) continue;
-        if (!CGAffineTransformIsIdentity(sub.transform)) continue;
-        if ([sub isKindOfClass:[UILabel class]] || [sub isKindOfClass:[UIImageView class]]) continue;
-        CGRect sf = sub.frame;
-        BOOL mod = NO;
-        if (sf.origin.x + sf.size.width > (w - 16.0f) + 0.5f) {
-            if (sf.origin.x < 8.0f) sf.origin.x = 8.0f;
-            sf.size.width = MAX(60.0f, (w - 16.0f) - sf.origin.x);
-            mod = YES;
-        }
-        if (sf.size.height >= h - 4.0f && sf.origin.y < 4.0f) {
-            sf.origin.y = textTopPad;
-            sf.size.height = MAX(40.0f, h - textTopPad);
-            mod = YES;
-        }
-        if (mod) {
-            sub.frame = sf;
-            [sub setNeedsLayout];
-            [sub setNeedsDisplay];
-        }
-    }
-    LM18CenterAppIconsInCell(cell, cell, 0);
-    LM18CenterNotificationContentInCell(cell);
-    LM18EnsureNotifCellGestures(cell);
-
-    // Re-apply contentView vertical centering & app icon centering after inner SBBulletinCellContentViewBase finishes layoutSubviews
-    __weak UIView *weakCell = cell;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIView *sc = weakCell;
-        if (sc && !LM18IsCellSliding(sc) && sc.superview && sc.bounds.size.width >= 100.0f) {
-            UIView *keep = [sc viewWithTag:180901];
-            Class fc = NSClassFromString(@"SBAwayBulletinFloatingCell");
-            BOOL isFl = (fc && [sc isKindOfClass:fc]);
-            if ([sc isKindOfClass:[UITableViewCell class]]) {
-                UITableViewCell *stc = (UITableViewCell *)sc;
-                if (CGAffineTransformIsIdentity(stc.contentView.transform)) {
-                    CGFloat sh = sc.bounds.size.height;
-                    CGFloat sw = isFl ? (sc.bounds.size.width - 86.0f) : (sc.bounds.size.width - 24.0f);
-                    CGFloat sp = isFl ? 2.0f : ((sh >= 70.0f) ? 10.0f : 8.5f);
-                    stc.contentView.frame = CGRectMake(8.0f, sp, sw, MAX(40.0f, sh - sp));
-                }
-            }
-            LM18CleanStockNotificationChromeInView(sc, keep, 0);
-            LM18CenterAppIconsInCell(sc, sc, 0);
-            LM18CenterNotificationContentInCell(sc);
-        }
-    });
-}
-
-static void LM18CleanBulletinListHierarchy(UIView *root, int depth) {
-    if (!root || depth > 4) return;
-    if (root.tag == 180901 || root.tag == 180902) return;
-
-    NSString *rCls = NSStringFromClass([root class]);
-    if ([root isKindOfClass:[UITableViewCell class]] ||
-        (rCls && [rCls rangeOfString:@"Cell" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-        LM18StyleNotificationCell(root);
-        return;
-    }
-
-    root.backgroundColor = [UIColor clearColor];
-    root.opaque = NO;
-    if (root.layer.mask) {
-        root.layer.mask = nil;
-    }
-
-    if ([root isKindOfClass:[UITableView class]]) {
-        UITableView *tv = (UITableView *)root;
-        tv.backgroundColor = [UIColor clearColor];
-        tv.opaque = NO;
-        tv.separatorStyle = UITableViewCellSeparatorStyleNone;
-        tv.separatorColor = [UIColor clearColor];
-        tv.showsVerticalScrollIndicator = NO;
-        tv.scrollEnabled = YES;
-        tv.alwaysBounceVertical = YES;
-        tv.bounces = YES;
-        if (tv.backgroundView) {
-            tv.backgroundView.hidden = YES;
-            tv.backgroundView.alpha = 0.0f;
-            tv.backgroundView.backgroundColor = [UIColor clearColor];
-        }
-        if (tv.tableHeaderView) {
-            UIView *hdr = tv.tableHeaderView;
-            hdr.hidden = YES;
-            hdr.alpha = 0.0f;
-            hdr.backgroundColor = [UIColor clearColor];
-            if (hdr.frame.size.height > 0.5f) {
-                CGRect hf = hdr.frame;
-                hf.size.height = 0.0f;
-                hdr.frame = hf;
-                tv.tableHeaderView = hdr;
-            }
-        }
-        if (tv.tableFooterView) {
-            UIView *ftr = tv.tableFooterView;
-            ftr.hidden = YES;
-            ftr.alpha = 0.0f;
-            ftr.backgroundColor = [UIColor clearColor];
-            if (ftr.frame.size.height > 0.5f) {
-                CGRect ff = ftr.frame;
-                ff.size.height = 0.0f;
-                ftr.frame = ff;
-                tv.tableFooterView = ftr;
-            }
-        }
-        tv.sectionHeaderHeight = 0.0f;
-        tv.sectionFooterHeight = 0.0f;
-    }
-
-    CGFloat maxH = root.bounds.size.height;
-    UITableView *descTable = nil;
-    if (depth <= 1 && ![root isKindOfClass:[UITableView class]]) {
-        for (UIView *s in root.subviews) {
-            if ([s isKindOfClass:[UITableView class]]) {
-                descTable = (UITableView *)s;
-                break;
-            }
-            for (UIView *ss in s.subviews) {
-                if ([ss isKindOfClass:[UITableView class]]) {
-                    descTable = (UITableView *)ss;
-                    break;
-                }
-            }
-            if (descTable) break;
-        }
-    }
-    for (UIView *sub in root.subviews) {
-        if (sub.tag == 180901 || sub.tag == 180902) continue;
-        NSString *sCls = NSStringFromClass([sub class]);
-        if ([sub isKindOfClass:[UITableViewCell class]] ||
-            (sCls && [sCls rangeOfString:@"Cell" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
-            LM18StyleNotificationCell(sub);
-            continue;
-        }
-        BOOL isBlackChrome = [sub isKindOfClass:[UIImageView class]] ||
-            (sCls && ([sCls rangeOfString:@"Background" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                      [sCls rangeOfString:@"Shadow" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                      [sCls rangeOfString:@"Mask" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                      [sCls rangeOfString:@"Fade" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                      [sCls rangeOfString:@"Gloss" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                      [sCls rangeOfString:@"Gradient" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                      [sCls rangeOfString:@"Separator" options:NSCaseInsensitiveSearch].location != NSNotFound));
-        if (isBlackChrome) {
-            sub.hidden = YES;
-            sub.alpha = 0.0f;
-            continue;
-        }
-        // Only expand the table container & UITableView itself to full scrollable height (not floating alert wrappers!)
-        if (depth <= 1 && maxH >= 140.0f && ![root isKindOfClass:[UITableView class]] &&
-            descTable && (sub == descTable || [descTable isDescendantOfView:sub])) {
-            CGRect fullRect = root.bounds;
-            if (!CGRectEqualToRect(sub.frame, fullRect)) {
-                sub.frame = fullRect;
-            }
-        }
-        LM18CleanBulletinListHierarchy(sub, depth + 1);
-    }
-}
-
-%hook SBAwayListItemCell
-
-- (void)layoutSubviews {
-    if (LM18IsCellSliding(self)) return;
-    %orig;
-    LM18StyleNotificationCell(self);
-}
-
-- (void)didMoveToSuperview {
-    %orig;
-    LM18StyleNotificationCell(self);
-}
-
-%end
-
-%hook SBAwayBulletinCell
-
-- (void)layoutSubviews {
-    if (LM18IsCellSliding(self)) return;
-    %orig;
-    LM18StyleNotificationCell(self);
-}
-
-- (void)didMoveToSuperview {
-    %orig;
-    LM18StyleNotificationCell(self);
-}
-
-%end
-
-%hook SBAwayBulletinFloatingCell
-
-- (void)drawRect:(CGRect)rect {
-    // Suppress stock iOS 6 glossy 2012 black/white gradient background
-}
-
-- (void)setBackgroundView:(UIView *)bgView {
-    %orig;
-    if (bgView) {
-        bgView.hidden = YES;
-        bgView.alpha = 0.0f;
-    }
-}
-
-- (void)layoutSubviews {
-    if (LM18IsCellSliding(self)) return;
-    %orig;
-    LM18StyleNotificationCell(self);
-    LM18LockController *ctrl = [LM18LockController sharedController];
-    if (ctrl.awayView && !ctrl.isExpanded && !ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
-        UIView *bv = [ctrl bulletinListViewInAwayView:ctrl.awayView];
-        if (bv) [ctrl enforceBulletinTableLayoutInView:bv];
-    }
-}
-
-- (void)didMoveToSuperview {
-    %orig;
-    LM18StyleNotificationCell(self);
-    LM18LockController *ctrl = [LM18LockController sharedController];
-    if (ctrl.awayView && !ctrl.isExpanded && !ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
-        UIView *bv = [ctrl bulletinListViewInAwayView:ctrl.awayView];
-        if (bv) [ctrl enforceBulletinTableLayoutInView:bv];
-    }
-}
-
-%end
-
-static int gLM18DetectedListViewStyle = -1;
-static CFAbsoluteTime gLM18LastStyleFlipTime = 0.0;
-
-static int LM18ReadBulletinViewStyle(SBAwayBulletinListController *blc, SBAwayBulletinListView *bv) {
-    if (bv && [bv respondsToSelector:@selector(viewStyle)]) {
-        return [bv viewStyle];
-    }
-    if (bv) {
-        @try {
-            id v = [bv valueForKey:@"_viewStyle"];
-            if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v intValue];
-        } @catch (NSException *e) {
-        }
-    }
-    if (blc && [blc respondsToSelector:@selector(viewStyle)]) {
-        return [blc viewStyle];
-    }
-    if (blc) {
-        @try {
-            id v = [blc valueForKey:@"_viewStyle"];
-            if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v intValue];
-        } @catch (NSException *e) {
-        }
-    }
-    return -1;
-}
-
-static void LM18ApplyListStyleToBulletinController(SBAwayBulletinListController *blc, SBAwayBulletinListView *bv, int listStyle) {
-    if (blc && [blc respondsToSelector:@selector(_killFloatingAlert)]) {
-        @try { [blc _killFloatingAlert]; } @catch (NSException *e) {}
-    }
-    if (blc && [blc respondsToSelector:@selector(clearFloatingAlert)]) {
-        @try { [blc clearFloatingAlert]; } @catch (NSException *e) {}
-    }
-    if (bv && [bv respondsToSelector:@selector(setViewStyle:withFloatingAlert:)]) {
-        @try { [bv setViewStyle:listStyle withFloatingAlert:NO]; } @catch (NSException *e) {}
-    } else if (bv && [bv respondsToSelector:@selector(setViewStyle:)]) {
-        @try { [bv setViewStyle:listStyle]; } @catch (NSException *e) {}
-    }
-    if (blc && [blc respondsToSelector:@selector(_setViewStyle:)]) {
-        @try { [blc _setViewStyle:listStyle]; } @catch (NSException *e) {}
-    } else if (blc && [blc respondsToSelector:@selector(setViewStyle:)]) {
-        @try { [blc setViewStyle:listStyle]; } @catch (NSException *e) {}
-    }
-}
-
-static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc, UITableView *tableView, UITableViewCell *cell) {
-    if (!blc || !cell) return;
-    SBAwayBulletinListView *bv = nil;
-    if ([blc respondsToSelector:@selector(view)]) {
-        id v = [blc view];
-        if ([v isKindOfClass:[UIView class]]) bv = (SBAwayBulletinListView *)v;
-    }
-    if (!bv) {
-        @try {
-            id v = [blc valueForKey:@"_view"];
-            if ([v isKindOfClass:[UIView class]]) bv = (SBAwayBulletinListView *)v;
-        } @catch (NSException *e) {
-        }
-    }
-    if (!bv && tableView) {
-        UIView *p = tableView.superview;
-        int guard = 0;
-        while (p && guard < 4) {
-            NSString *cn = NSStringFromClass([p class]);
-            if (cn && [cn rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                bv = (SBAwayBulletinListView *)p;
-                break;
-            }
-            p = p.superview;
-            guard++;
-        }
-    }
-
-    Class floatCls = NSClassFromString(@"SBAwayBulletinFloatingCell");
-    BOOL isFloating = (floatCls && [cell isKindOfClass:floatCls]);
-    int curStyle = LM18ReadBulletinViewStyle(blc, bv);
-
-    if (!isFloating) {
-        if (curStyle >= 0) {
-            gLM18DetectedListViewStyle = curStyle;
-        }
-        return;
-    }
-
-    // Only flip viewStyle once the true List Mode enum value has been observed (or if curStyle == 0 -> 1);
-    // never blindly pass an invalid style!
-    int listStyle = (gLM18DetectedListViewStyle >= 0)
-        ? gLM18DetectedListViewStyle
-        : ((curStyle == 0) ? 1 : -1);
-    if (listStyle < 0) return;
-
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - gLM18LastStyleFlipTime < 0.35) return;
-    gLM18LastStyleFlipTime = now;
-
-    __weak SBAwayBulletinListController *weakBlc = blc;
-    __weak SBAwayBulletinListView *weakBv = bv;
-    __weak UITableView *weakTv = tableView;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        SBAwayBulletinListController *sBlc = weakBlc;
-        SBAwayBulletinListView *sBv = weakBv;
-        UITableView *sTv = weakTv;
-        if (!sBlc) return;
-        LM18ApplyListStyleToBulletinController(sBlc, sBv, listStyle);
-        if (sTv) {
-            [sTv reloadData];
-        }
-        [[LM18LockController sharedController] handleBulletinLayoutChanged];
-    });
 }
 
 %hook SBAwayBulletinListView
 
-- (void)setViewStyle:(int)style {
-    if (gLM18DetectedListViewStyle >= 0) {
-        %orig(gLM18DetectedListViewStyle);
-        return;
-    }
-    %orig(style);
-}
-
-- (void)setViewStyle:(int)style withFloatingAlert:(BOOL)floating {
-    if (gLM18DetectedListViewStyle >= 0) {
-        %orig(gLM18DetectedListViewStyle, NO);
-        return;
-    }
-    %orig(style, floating);
-}
-
-- (void)setFrame:(CGRect)frame {
-    LM18LockController *ctrl = [LM18LockController sharedController];
-    if (ctrl.isAdjustingLayout || !CGAffineTransformIsIdentity(self.transform)) {
-        %orig(frame);
-        return;
-    }
-    CGRect adj = [ctrl adjustedFrameForBulletinListView:self proposedFrame:frame];
-    %orig(adj);
-    self.clipsToBounds = YES;
+- (void)didMoveToSuperview {
+    %orig;
+    self.hidden = YES;
+    self.alpha = 0.0f;
+    self.userInteractionEnabled = NO;
 }
 
 - (void)layoutSubviews {
-    LM18LockController *ctrl = [LM18LockController sharedController];
-    ctrl.inBulletinOrigLayout = YES;
     %orig;
-    ctrl.inBulletinOrigLayout = NO;
-    self.backgroundColor = [UIColor clearColor];
-    self.opaque = NO;
-    if (!ctrl.passcodeActive && ![ctrl isUnlockSuppressed]) {
-        self.clipsToBounds = YES;
-        // Skip expensive recursive hierarchy walks while user is actively scrolling at 60fps!
-        if (!ctrl.isNotifScrollRasterized) {
-            LM18CleanBulletinListHierarchy(self, 0);
-            [ctrl enforceBulletinTableLayoutInView:self];
-        }
-    }
-}
-
-- (void)didMoveToSuperview {
-    %orig;
-    [[LM18LockController sharedController] handleBulletinLayoutChanged];
+    self.hidden = YES;
+    self.alpha = 0.0f;
+    self.userInteractionEnabled = NO;
 }
 
 - (void)setHidden:(BOOL)hidden {
-    %orig;
-    [[LM18LockController sharedController] handleBulletinLayoutChanged];
+    %orig(YES);
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    %orig(0.0f);
 }
 
 %end
@@ -6207,107 +5410,69 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
     return %orig;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    gLM18BulletinListController = self;
-    CGFloat origH = %orig;
-    // Uniform 64pt iOS 18 notification pill height for both 1st floating alert & list cards
-    // (only expand slightly for very long 3+ line messages where origH > 84pt!)
-    if (origH > 84.0f) {
-        return MIN(82.0f, origH);
-    }
-    return 64.0f;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    gLM18BulletinListController = self;
-    UITableViewCell *cell = %orig;
-    if (cell) {
-        LM18EnsureListModeForBulletinCell(self, tableView, cell);
-        LM18StyleNotificationCell(cell);
-    }
-    return cell;
-}
-
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed {
     gLM18BulletinListController = self;
-    if (!gLM18ReplayingPersistent && bulletin) {
-        LM18StorePersistentBulletin(bulletin, feed, NO);
-    }
     %orig;
-    if (gLM18DetectedListViewStyle >= 0) {
-        SBAwayBulletinListView *bv = ([self respondsToSelector:@selector(view)] && [[self view] isKindOfClass:[UIView class]])
-            ? (SBAwayBulletinListView *)[self view] : nil;
-        LM18ApplyListStyleToBulletinController(self, bv, gLM18DetectedListViewStyle);
+    if (bulletin) {
+        LM18RunOnMainSyncOrAsync(^{
+            BOOL inserted = LM18UpsertUnreadBulletin(bulletin, YES);
+            [[LM18LockController sharedController] handleNotificationsDataChanged:inserted];
+        });
     }
-    if (!gLM18ReplayingPersistent) {
-        [[LM18LockController sharedController] handleNewNotificationOrAlert];
-    }
-}
-
-- (void)observer:(id)observer removeBulletin:(id)bulletin {
-    gLM18BulletinListController = self;
-    // Keep unread bulletins persistent across unlocks! Only remove from persistent store
-    // when user explicitly deletes on Lock Screen (swipe/clear-all) or reads/clears in NC/app.
-    if (gLM18UserExplicitlyRemoving && bulletin) {
-        LM18RemovePersistentBulletin(bulletin);
-    }
-    %orig;
-    [[LM18LockController sharedController] handleBulletinLayoutChanged];
 }
 
 - (void)observer:(id)observer modifyBulletin:(id)bulletin {
     gLM18BulletinListController = self;
+    %orig;
     if (bulletin) {
-        LM18StorePersistentBulletin(bulletin, 8, NO);
+        LM18RunOnMainSyncOrAsync(^{
+            LM18UpsertUnreadBulletin(bulletin, YES);
+            [[LM18LockController sharedController] handleNotificationsDataChanged:NO];
+        });
     }
-    %orig;
-    [[LM18LockController sharedController] handleBulletinLayoutChanged];
-}
-
-- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
-    gLM18BulletinListController = self;
-    LM18LockController *ctrl = [LM18LockController sharedController];
-    ctrl.userHasScrolledNotifs = YES;
-    [ctrl setNotifScrollPerformanceMode:YES];
-    %orig;
 }
 
 %end
 
 %hook SBBulletinListController
 
+- (id)init {
+    id r = %orig;
+    if (r) gLM18NCController = r;
+    return r;
+}
+
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed {
+    gLM18NCController = self;
     %orig;
-    // Also capture lockscreen-enabled notifications (feed & 8) that arrived while unlocked
-    // so they appear on the Lock Screen if still unread when the user locks the phone!
-    if (bulletin && (feed & 8) != 0) {
-        NSString *secID = nil;
-        NSString *title = nil;
-        NSString *msg = nil;
-        @try {
-            if ([bulletin respondsToSelector:@selector(sectionID)]) secID = [(LM18BulletinStub *)bulletin sectionID];
-            if ([bulletin respondsToSelector:@selector(title)]) title = [(LM18BulletinStub *)bulletin title];
-            if ([bulletin respondsToSelector:@selector(message)]) msg = [(LM18BulletinStub *)bulletin message];
-        } @catch (NSException *e) {
-        }
-        if (secID.length > 0 && (title.length > 0 || msg.length > 0)) {
-            LM18StorePersistentBulletin(bulletin, feed, NO);
-        }
+    if (bulletin) {
+        LM18RunOnMainSyncOrAsync(^{
+            BOOL inserted = LM18UpsertUnreadBulletin(bulletin, YES);
+            [[LM18LockController sharedController] handleNotificationsDataChanged:inserted];
+        });
     }
 }
 
 - (void)observer:(id)observer removeBulletin:(id)bulletin {
+    gLM18NCController = self;
     %orig;
-    // When user reads/clears the notification in the app or Notification Center, remove from Lock Screen too!
     if (bulletin) {
-        LM18RemovePersistentBulletin(bulletin);
+        LM18RunOnMainSyncOrAsync(^{
+            if (LM18RemoveUnreadBulletinObj(bulletin)) {
+                [[LM18LockController sharedController] handleNotificationsDataChanged:NO];
+            }
+        });
     }
 }
 
 - (void)observer:(id)observer modifyBulletin:(id)bulletin {
+    gLM18NCController = self;
     %orig;
     if (bulletin) {
-        LM18StorePersistentBulletin(bulletin, 8, YES);
+        LM18RunOnMainSyncOrAsync(^{
+            LM18UpsertUnreadBulletin(bulletin, YES);
+            [[LM18LockController sharedController] handleNotificationsDataChanged:NO];
+        });
     }
 }
 
@@ -6318,69 +5483,6 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 - (void)activateAlertItem:(id)item {
     [[LM18LockController sharedController] handleNewNotificationOrAlert];
     %orig;
-}
-
-%end
-
-%hook SBBulletinSoundController
-
-- (BOOL)_shouldHonorPlaySoundRequestForBulletin:(id)bulletin {
-    if (gLM18ReplayingPersistent) return NO;
-    return %orig;
-}
-
-- (BOOL)playSoundForBulletin:(id)bulletin {
-    if (gLM18ReplayingPersistent) return NO;
-    return %orig;
-}
-
-%end
-
-%hook SBBacklightController
-
-- (void)turnOnScreenFullyWithBacklightSource:(int)source {
-    if (gLM18ReplayingPersistent) return;
-    %orig;
-    if (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.40) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        Class acCls = NSClassFromString(@"SBAwayController");
-        SBAwayController *ac = (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)])
-            ? [acCls sharedAwayControllerIfExists] : nil;
-        if (ac && [ac respondsToSelector:@selector(isLocked)] && [ac isLocked]) {
-            LM18LockController *ctrl = [LM18LockController sharedController];
-            if (![ctrl isUnlockSuppressed]) {
-                SBAwayView *av = [ac respondsToSelector:@selector(awayView)] ? [ac awayView] : nil;
-                if (av && ctrl.awayView != av) {
-                    [ctrl attachToAwayView:av];
-                }
-                [ctrl handleScreenWake];
-            }
-        }
-    });
-}
-
-- (void)_animateBacklightToFactor:(float)factor duration:(double)duration source:(int)source silently:(BOOL)silently completion:(id)completion {
-    if (factor > 0.05f && gLM18ReplayingPersistent) return;
-    %orig;
-    LM18LockController *ctrl = [LM18LockController sharedController];
-    if (factor <= 0.05f) {
-        gLM18LockInitiatedAt = CFAbsoluteTimeGetCurrent();
-        [ctrl handleScreenDim];
-    } else if (factor > 0.05f) {
-        if (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.40) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            Class acCls = NSClassFromString(@"SBAwayController");
-            SBAwayController *ac = (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)])
-                ? [acCls sharedAwayControllerIfExists] : nil;
-            if (ac && [ac respondsToSelector:@selector(isLocked)] && [ac isLocked] && ![ctrl isUnlockSuppressed]) {
-                SBAwayView *av = [ac respondsToSelector:@selector(awayView)] ? [ac awayView] : nil;
-                if (av && ctrl.awayView != av) {
-                    [ctrl attachToAwayView:av];
-                }
-                [ctrl handleScreenWake];
-            }
-        });
-    }
 }
 
 %end
@@ -6436,11 +5538,6 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
         view.userInteractionEnabled = NO;
     } else if ([ctrl isPasscodeView:view]) {
         [ctrl hideStockClutterInAwayView:self];
-    } else if (view) {
-        NSString *clsName = NSStringFromClass([view class]);
-        if (clsName && [clsName rangeOfString:@"BulletinList" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            [ctrl handleBulletinLayoutChanged];
-        }
     }
 }
 
@@ -6512,10 +5609,13 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 }
 
 - (void)lock {
-    gLM18LockInitiatedAt = CFAbsoluteTimeGetCurrent();
-    gLM18ScreenWasFullyOff = NO;
     [[LM18LockController sharedController] handleScreenDim];
     %orig;
+    SBAwayView *avNow = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
+    if (avNow) {
+        [[LM18LockController sharedController] attachToAwayView:avNow];
+        [[LM18LockController sharedController] handleScreenDim];
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SBAwayView *av = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
         if (av) {
@@ -6527,12 +5627,15 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 
 - (void)frontLocked:(BOOL)locked animate:(BOOL)animate automatically:(BOOL)automatically {
     if (locked) {
-        gLM18LockInitiatedAt = CFAbsoluteTimeGetCurrent();
-        gLM18ScreenWasFullyOff = NO;
         [[LM18LockController sharedController] handleScreenDim];
     }
     %orig;
     if (locked) {
+        SBAwayView *avNow = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
+        if (avNow) {
+            [[LM18LockController sharedController] attachToAwayView:avNow];
+            [[LM18LockController sharedController] handleScreenDim];
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             SBAwayView *av = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
             if (av) {
@@ -6544,7 +5647,6 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 }
 
 - (void)_undimScreen {
-    if (gLM18ReplayingPersistent) return;
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     if ([ctrl isUnlockSuppressed]) return;
@@ -6558,7 +5660,6 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 }
 
 - (void)undimScreen {
-    if (gLM18ReplayingPersistent) return;
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     if ([ctrl isUnlockSuppressed]) return;
@@ -6572,7 +5673,6 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 }
 
 - (void)undimScreenWithDuration:(float)duration {
-    if (gLM18ReplayingPersistent) return;
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     if ([ctrl isUnlockSuppressed]) return;
@@ -6586,22 +5686,15 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 }
 
 - (void)dimScreen:(BOOL)dim {
-    if (!dim && gLM18ReplayingPersistent) return;
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     if (dim) {
-        gLM18LockInitiatedAt = CFAbsoluteTimeGetCurrent();
         [ctrl handleScreenDim];
     } else {
         if ([ctrl isUnlockSuppressed]) return;
         if ([self respondsToSelector:@selector(isLocked)] && ![self isLocked]) return;
         [ctrl handleScreenWake];
     }
-}
-
-- (void)restartDimTimer:(float)duration {
-    if (gLM18ReplayingPersistent) return;
-    %orig;
 }
 
 - (void)unlockWithSound:(BOOL)sound {
