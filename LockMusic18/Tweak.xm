@@ -3531,25 +3531,19 @@ static UIImage *LM18ClearXIconImage(void) {
     [self startClockTimer];
 }
 
-- (BOOL)isDeviceScreenCurrentlyDimmed {
-    Class acCls = NSClassFromString(@"SBAwayController");
-    SBAwayController *ac = (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)])
-        ? [acCls sharedAwayControllerIfExists] : nil;
-    if (ac && [ac respondsToSelector:@selector(isDimmed)] && [ac isDimmed]) {
-        return YES;
-    }
-    return NO;
-}
-
 - (void)scheduleRestorePersistentBulletins {
     if (!gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
-    if (!self.isScreenAwake || [self isDeviceScreenCurrentlyDimmed]) return;
-    [self restorePersistentBulletinsIfNeeded];
+    if (!self.isScreenAwake) return;
     __weak LM18LockController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         LM18LockController *ss = weakSelf;
-        if (ss && ss.awayView && ss.isScreenAwake && ![ss isDeviceScreenCurrentlyDimmed] &&
-            !ss.passcodeActive && ![ss isUnlockSuppressed]) {
+        if (ss && ss.awayView && ss.isScreenAwake && !ss.passcodeActive && ![ss isUnlockSuppressed]) {
+            [ss restorePersistentBulletinsIfNeeded];
+        }
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LM18LockController *ss = weakSelf;
+        if (ss && ss.awayView && ss.isScreenAwake && !ss.passcodeActive && ![ss isUnlockSuppressed]) {
             [ss restorePersistentBulletinsIfNeeded];
         }
     });
@@ -3557,8 +3551,7 @@ static UIImage *LM18ClearXIconImage(void) {
 
 - (void)restorePersistentBulletinsIfNeeded {
     if (!gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
-    if (!self.awayView || !self.isScreenAwake || [self isDeviceScreenCurrentlyDimmed] ||
-        self.passcodeActive || [self isUnlockSuppressed]) return;
+    if (!self.awayView || !self.isScreenAwake || self.passcodeActive || [self isUnlockSuppressed]) return;
     SBAwayBulletinListController *blc = LM18ResolveAwayBulletinListController(self.awayView);
     if (!blc || ![blc respondsToSelector:@selector(observer:addBulletin:forFeed:)]) return;
 
@@ -6118,6 +6111,12 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 %end
 
 %hook SBAwayBulletinListController
+
+- (id)init {
+    id r = %orig;
+    if (r) gLM18BulletinListController = r;
+    return r;
+}
 
 - (id)unlockActionContext {
     if (!gLM18OpeningNotification) return nil;
