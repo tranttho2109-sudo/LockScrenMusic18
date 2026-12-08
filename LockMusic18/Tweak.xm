@@ -155,6 +155,17 @@
 @interface LM18BulletinStub : NSObject
 - (NSString *)sectionID;
 - (NSString *)section;
+- (NSString *)bulletinID;
+- (NSString *)recordID;
+- (NSString *)publisherBulletinID;
+- (NSString *)title;
+- (NSString *)message;
+@end
+
+@interface SBBulletinListController : NSObject
+- (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
+- (void)observer:(id)observer removeBulletin:(id)bulletin;
+- (void)observer:(id)observer modifyBulletin:(id)bulletin;
 @end
 
 @interface LM18BBObserverStub : NSObject
@@ -2499,6 +2510,109 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @end
 
 static __weak SBAwayBulletinListController *gLM18BulletinListController = nil;
+static NSMutableArray *gLM18PersistentBulletins = nil;
+static BOOL gLM18ReplayingPersistent = NO;
+static BOOL gLM18UserExplicitlyRemoving = NO;
+
+static NSString *LM18BulletinKey(id b) {
+    if (!b) return nil;
+    @try {
+        if ([b respondsToSelector:@selector(bulletinID)]) {
+            NSString *bid = [(LM18BulletinStub *)b bulletinID];
+            if ([bid isKindOfClass:[NSString class]] && bid.length > 0) return bid;
+        }
+        if ([b respondsToSelector:@selector(recordID)]) {
+            NSString *rid = [(LM18BulletinStub *)b recordID];
+            if ([rid isKindOfClass:[NSString class]] && rid.length > 0) return rid;
+        }
+        if ([b respondsToSelector:@selector(publisherBulletinID)]) {
+            NSString *pid = [(LM18BulletinStub *)b publisherBulletinID];
+            if ([pid isKindOfClass:[NSString class]] && pid.length > 0) return pid;
+        }
+    } @catch (NSException *e) {
+    }
+    return [NSString stringWithFormat:@"%p", b];
+}
+
+static void LM18StorePersistentBulletin(id b, unsigned feed, BOOL updateOnlyIfExists) {
+    if (!b) return;
+    NSString *key = LM18BulletinKey(b);
+    if (key.length == 0) return;
+    if (!gLM18PersistentBulletins) {
+        gLM18PersistentBulletins = [[NSMutableArray alloc] init];
+    }
+    for (NSUInteger i = 0; i < gLM18PersistentBulletins.count; i++) {
+        NSDictionary *entry = [gLM18PersistentBulletins objectAtIndex:i];
+        NSString *ek = [entry objectForKey:@"key"];
+        if ([ek isEqualToString:key]) {
+            NSNumber *oldFeed = [entry objectForKey:@"feed"];
+            unsigned keepFeed = (feed != 0) ? feed : (oldFeed ? [oldFeed unsignedIntValue] : 8);
+            NSDictionary *updated = [NSDictionary dictionaryWithObjectsAndKeys:
+                                     key, @"key",
+                                     b, @"bulletin",
+                                     [NSNumber numberWithUnsignedInt:keepFeed], @"feed",
+                                     nil];
+            [gLM18PersistentBulletins replaceObjectAtIndex:i withObject:updated];
+            return;
+        }
+    }
+    if (updateOnlyIfExists) return;
+    unsigned useFeed = (feed != 0) ? feed : 8;
+    NSDictionary *entry = [NSDictionary dictionaryWithObjectsAndKeys:
+                           key, @"key",
+                           b, @"bulletin",
+                           [NSNumber numberWithUnsignedInt:useFeed], @"feed",
+                           nil];
+    [gLM18PersistentBulletins addObject:entry];
+    while (gLM18PersistentBulletins.count > 40) {
+        [gLM18PersistentBulletins removeObjectAtIndex:0];
+    }
+}
+
+static void LM18RemovePersistentBulletin(id b) {
+    if (!b || !gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
+    NSString *key = LM18BulletinKey(b);
+    for (NSInteger i = (NSInteger)gLM18PersistentBulletins.count - 1; i >= 0; i--) {
+        NSDictionary *entry = [gLM18PersistentBulletins objectAtIndex:(NSUInteger)i];
+        id eb = [entry objectForKey:@"bulletin"];
+        NSString *ek = [entry objectForKey:@"key"];
+        if (eb == b || (key.length > 0 && [ek isEqualToString:key])) {
+            [gLM18PersistentBulletins removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
+}
+
+static void LM18ClearAllPersistentBulletins(void) {
+    [gLM18PersistentBulletins removeAllObjects];
+}
+
+static SBAwayBulletinListController *LM18ResolveAwayBulletinListController(SBAwayView *awayView) {
+    if (gLM18BulletinListController) return gLM18BulletinListController;
+    Class acCls = NSClassFromString(@"SBAwayController");
+    id ac = (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)])
+        ? [acCls sharedAwayControllerIfExists] : nil;
+    if (ac) {
+        @try {
+            id bc = [ac valueForKey:@"_bulletinController"];
+            if (bc) {
+                gLM18BulletinListController = (SBAwayBulletinListController *)bc;
+                return gLM18BulletinListController;
+            }
+        } @catch (NSException *e) {
+        }
+    }
+    if (awayView) {
+        @try {
+            id bc = [awayView valueForKey:@"_bulletinController"];
+            if (bc) {
+                gLM18BulletinListController = (SBAwayBulletinListController *)bc;
+                return gLM18BulletinListController;
+            }
+        } @catch (NSException *e) {
+        }
+    }
+    return nil;
+}
 
 static void LM18DarwinPrefsChangedCallback(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -3411,6 +3525,79 @@ static UIImage *LM18ClearXIconImage(void) {
     [self layoutForAwayView:awayView];
     [self refreshNowPlayingAnimated:NO];
     [self startClockTimer];
+    [self scheduleRestorePersistentBulletins];
+}
+
+- (void)scheduleRestorePersistentBulletins {
+    if (!gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
+    __weak LM18LockController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LM18LockController *ss = weakSelf;
+        if (ss && ss.awayView && !ss.passcodeActive && ![ss isUnlockSuppressed]) {
+            [ss restorePersistentBulletinsIfNeeded];
+        }
+    });
+}
+
+- (void)restorePersistentBulletinsIfNeeded {
+    if (!gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
+    if (!self.awayView || self.passcodeActive || [self isUnlockSuppressed]) return;
+    SBAwayBulletinListController *blc = LM18ResolveAwayBulletinListController(self.awayView);
+    if (!blc || ![blc respondsToSelector:@selector(observer:addBulletin:forFeed:)]) return;
+
+    NSMutableSet *existingKeys = [NSMutableSet set];
+    @try {
+        id items = [blc valueForKey:@"_listItems"];
+        if ([items isKindOfClass:[NSArray class]]) {
+            for (id item in (NSArray *)items) {
+                if ([item respondsToSelector:@selector(bulletins)]) {
+                    NSArray *bs = [(LM18BulletinItemStub *)item bulletins];
+                    if ([bs isKindOfClass:[NSArray class]]) {
+                        for (id b in bs) {
+                            NSString *k = LM18BulletinKey(b);
+                            if (k.length > 0) [existingKeys addObject:k];
+                        }
+                    }
+                }
+                if ([item respondsToSelector:@selector(activeBulletin)]) {
+                    id ab = [(LM18BulletinItemStub *)item activeBulletin];
+                    NSString *k = LM18BulletinKey(ab);
+                    if (k.length > 0) [existingKeys addObject:k];
+                }
+            }
+        }
+    } @catch (NSException *e) {
+    }
+
+    id obs = nil;
+    @try {
+        obs = [blc valueForKey:@"_observer"];
+    } @catch (NSException *e) {
+    }
+
+    NSArray *snapshot = [NSArray arrayWithArray:gLM18PersistentBulletins];
+    BOOL addedAny = NO;
+    gLM18ReplayingPersistent = YES;
+    for (NSDictionary *entry in snapshot) {
+        NSString *key = [entry objectForKey:@"key"];
+        id b = [entry objectForKey:@"bulletin"];
+        NSNumber *feedNum = [entry objectForKey:@"feed"];
+        unsigned feed = feedNum ? [feedNum unsignedIntValue] : 8;
+        if (!b || (key.length > 0 && [existingKeys containsObject:key])) continue;
+        @try {
+            [blc observer:obs addBulletin:b forFeed:feed];
+            if (key.length > 0) [existingKeys addObject:key];
+            addedAny = YES;
+        } @catch (NSException *e) {
+        }
+    }
+    gLM18ReplayingPersistent = NO;
+
+    if (addedAny) {
+        self.userHasScrolledNotifs = NO;
+        self.notifScrollOffset = 0.0f;
+        [self handleBulletinLayoutChanged];
+    }
 }
 
 - (void)layoutForAwayView:(SBAwayView *)awayView {
@@ -4379,7 +4566,7 @@ static UIImage *LM18ClearXIconImage(void) {
 }
 
 - (void)removeBulletinsOfListItem:(id)item {
-    SBAwayBulletinListController *blc = gLM18BulletinListController;
+    SBAwayBulletinListController *blc = LM18ResolveAwayBulletinListController(self.awayView);
     if (!blc || !item) return;
 
     id obs = nil;
@@ -4403,7 +4590,9 @@ static UIImage *LM18ClearXIconImage(void) {
     } @catch (NSException *e) {
     }
 
+    gLM18UserExplicitlyRemoving = YES;
     for (id b in bulletins) {
+        LM18RemovePersistentBulletin(b);
         NSString *secID = nil;
         @try {
             if ([b respondsToSelector:@selector(sectionID)]) secID = [(LM18BulletinStub *)b sectionID];
@@ -4423,11 +4612,27 @@ static UIImage *LM18ClearXIconImage(void) {
             }
         }
     }
+    gLM18UserExplicitlyRemoving = NO;
 }
 
 - (void)openNotificationForCell:(UIView *)cell {
     id item = [self listItemForCell:cell];
     if (!item) return;
+
+    // Tapping a notification to open its app marks it handled so it doesn't linger on next lock
+    @try {
+        if ([item respondsToSelector:@selector(bulletins)]) {
+            NSArray *bs = [(LM18BulletinItemStub *)item bulletins];
+            if ([bs isKindOfClass:[NSArray class]]) {
+                for (id b in bs) LM18RemovePersistentBulletin(b);
+            }
+        }
+        if ([item respondsToSelector:@selector(activeBulletin)]) {
+            id ab = [(LM18BulletinItemStub *)item activeBulletin];
+            if (ab) LM18RemovePersistentBulletin(ab);
+        }
+    } @catch (NSException *e) {
+    }
 
     NSString *bundleID = nil;
     id actionCtx = nil;
@@ -4510,6 +4715,7 @@ static UIImage *LM18ClearXIconImage(void) {
             self.notifHeaderBar.alpha = 0.0f;
         }
     }, ^(BOOL finished) {
+        LM18ClearAllPersistentBulletins();
         for (id item in snapshot) {
             [self removeBulletinsOfListItem:item];
         }
@@ -5906,23 +6112,36 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed {
     gLM18BulletinListController = self;
+    if (!gLM18ReplayingPersistent && bulletin) {
+        LM18StorePersistentBulletin(bulletin, feed, NO);
+    }
     %orig;
     if (gLM18DetectedListViewStyle >= 0) {
         SBAwayBulletinListView *bv = ([self respondsToSelector:@selector(view)] && [[self view] isKindOfClass:[UIView class]])
             ? (SBAwayBulletinListView *)[self view] : nil;
         LM18ApplyListStyleToBulletinController(self, bv, gLM18DetectedListViewStyle);
     }
-    [[LM18LockController sharedController] handleNewNotificationOrAlert];
+    if (!gLM18ReplayingPersistent) {
+        [[LM18LockController sharedController] handleNewNotificationOrAlert];
+    }
 }
 
 - (void)observer:(id)observer removeBulletin:(id)bulletin {
     gLM18BulletinListController = self;
+    // Keep unread bulletins persistent across unlocks! Only remove from persistent store
+    // when user explicitly deletes on Lock Screen (swipe/clear-all) or reads/clears in NC/app.
+    if (gLM18UserExplicitlyRemoving && bulletin) {
+        LM18RemovePersistentBulletin(bulletin);
+    }
     %orig;
     [[LM18LockController sharedController] handleBulletinLayoutChanged];
 }
 
 - (void)observer:(id)observer modifyBulletin:(id)bulletin {
     gLM18BulletinListController = self;
+    if (bulletin) {
+        LM18StorePersistentBulletin(bulletin, 8, NO);
+    }
     %orig;
     [[LM18LockController sharedController] handleBulletinLayoutChanged];
 }
@@ -5933,6 +6152,45 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
     ctrl.userHasScrolledNotifs = YES;
     [ctrl setNotifScrollPerformanceMode:YES];
     %orig;
+}
+
+%end
+
+%hook SBBulletinListController
+
+- (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed {
+    %orig;
+    // Also capture lockscreen-enabled notifications (feed & 8) that arrived while unlocked
+    // so they appear on the Lock Screen if still unread when the user locks the phone!
+    if (bulletin && (feed & 8) != 0) {
+        NSString *secID = nil;
+        NSString *title = nil;
+        NSString *msg = nil;
+        @try {
+            if ([bulletin respondsToSelector:@selector(sectionID)]) secID = [(LM18BulletinStub *)bulletin sectionID];
+            if ([bulletin respondsToSelector:@selector(title)]) title = [(LM18BulletinStub *)bulletin title];
+            if ([bulletin respondsToSelector:@selector(message)]) msg = [(LM18BulletinStub *)bulletin message];
+        } @catch (NSException *e) {
+        }
+        if (secID.length > 0 && (title.length > 0 || msg.length > 0)) {
+            LM18StorePersistentBulletin(bulletin, feed, NO);
+        }
+    }
+}
+
+- (void)observer:(id)observer removeBulletin:(id)bulletin {
+    %orig;
+    // When user reads/clears the notification in the app or Notification Center, remove from Lock Screen too!
+    if (bulletin) {
+        LM18RemovePersistentBulletin(bulletin);
+    }
+}
+
+- (void)observer:(id)observer modifyBulletin:(id)bulletin {
+    %orig;
+    if (bulletin) {
+        LM18StorePersistentBulletin(bulletin, 8, YES);
+    }
 }
 
 %end
