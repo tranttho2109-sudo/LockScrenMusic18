@@ -2526,6 +2526,8 @@ static NSMutableArray *gLM18PersistentBulletins = nil;
 static BOOL gLM18ReplayingPersistent = NO;
 static BOOL gLM18UserExplicitlyRemoving = NO;
 static BOOL gLM18OpeningNotification = NO;
+static BOOL gLM18ScreenWasFullyOff = NO;
+static CFAbsoluteTime gLM18LockInitiatedAt = 0.0;
 
 static NSString *LM18BulletinKey(id b) {
     if (!b) return nil;
@@ -3563,16 +3565,15 @@ static UIImage *LM18ClearXIconImage(void) {
 - (void)scheduleRestorePersistentBulletins {
     if (!gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
     if (!self.isScreenAwake) return;
+    if (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.85) return;
+    // Restore immediately & silently while screen is lighting up (no pop-in flash!)
+    [self restorePersistentBulletinsIfNeeded];
     __weak LM18LockController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         LM18LockController *ss = weakSelf;
-        if (ss && ss.awayView && ss.isScreenAwake && !ss.passcodeActive && ![ss isUnlockSuppressed]) {
-            [ss restorePersistentBulletinsIfNeeded];
-        }
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LM18LockController *ss = weakSelf;
-        if (ss && ss.awayView && ss.isScreenAwake && !ss.passcodeActive && ![ss isUnlockSuppressed]) {
+        if (ss && ss.awayView && ss.isScreenAwake && !gLM18ScreenWasFullyOff &&
+            (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt >= 0.85) &&
+            !ss.passcodeActive && ![ss isUnlockSuppressed]) {
             [ss restorePersistentBulletinsIfNeeded];
         }
     });
@@ -3580,7 +3581,9 @@ static UIImage *LM18ClearXIconImage(void) {
 
 - (void)restorePersistentBulletinsIfNeeded {
     if (!gLM18PersistentBulletins || gLM18PersistentBulletins.count == 0) return;
-    if (!self.awayView || !self.isScreenAwake || self.passcodeActive || [self isUnlockSuppressed]) return;
+    if (!self.awayView || !self.isScreenAwake || gLM18ScreenWasFullyOff ||
+        (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.85) ||
+        self.passcodeActive || [self isUnlockSuppressed]) return;
     SBAwayBulletinListController *blc = LM18ResolveAwayBulletinListController(self.awayView);
     if (!blc || ![blc respondsToSelector:@selector(observer:addBulletin:forFeed:)]) return;
 
@@ -3616,6 +3619,8 @@ static UIImage *LM18ClearXIconImage(void) {
 
     NSArray *snapshot = [NSArray arrayWithArray:gLM18PersistentBulletins];
     BOOL addedAny = NO;
+    BOOL prevAnims = [UIView areAnimationsEnabled];
+    [UIView setAnimationsEnabled:NO];
     gLM18ReplayingPersistent = YES;
     for (NSDictionary *entry in snapshot) {
         NSString *key = [entry objectForKey:@"key"];
@@ -3631,6 +3636,7 @@ static UIImage *LM18ClearXIconImage(void) {
         }
     }
     gLM18ReplayingPersistent = NO;
+    [UIView setAnimationsEnabled:prevAnims];
 
     if (addedAny) {
         self.userHasScrolledNotifs = NO;
@@ -4799,6 +4805,10 @@ static UIImage *LM18ClearXIconImage(void) {
 #pragma mark - Lock Screen Lifecycle
 
 - (void)handleScreenWake {
+    if (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.85) {
+        return;
+    }
+    gLM18ScreenWasFullyOff = NO;
     BOOL wasAwake = self.isScreenAwake;
     self.unlockSuppressUntil = 0.0;
     self.isCurtainUnlocking = NO;
@@ -4815,6 +4825,7 @@ static UIImage *LM18ClearXIconImage(void) {
 
 - (void)handleScreenDim {
     self.isScreenAwake = NO;
+    gLM18ScreenWasFullyOff = YES;
     [self stopClockTimer];
     [self updateProgressTimerRunning:NO];
     [self setNotifScrollPerformanceMode:NO];
@@ -5155,8 +5166,9 @@ static BOOL gLM18StatusBarLastChg = NO;
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     [ctrl syncClockAndWidgetsNow];
-    if (!gLM18ReplayingPersistent && !ctrl.isScreenAwake && ctrl.awayView &&
-        !ctrl.passcodeActive && ![ctrl isUnlockSuppressed] && LM18IsHardwareScreenOn()) {
+    if (!gLM18ReplayingPersistent && !ctrl.isScreenAwake && gLM18ScreenWasFullyOff &&
+        (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt >= 0.85) &&
+        ctrl.awayView && !ctrl.passcodeActive && ![ctrl isUnlockSuppressed] && LM18IsHardwareScreenOn()) {
         [ctrl handleScreenWake];
     }
 }
@@ -5165,8 +5177,9 @@ static BOOL gLM18StatusBarLastChg = NO;
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     [ctrl syncClockAndWidgetsNow];
-    if (!gLM18ReplayingPersistent && !ctrl.isScreenAwake && ctrl.awayView &&
-        !ctrl.passcodeActive && ![ctrl isUnlockSuppressed] && LM18IsHardwareScreenOn()) {
+    if (!gLM18ReplayingPersistent && !ctrl.isScreenAwake && gLM18ScreenWasFullyOff &&
+        (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt >= 0.85) &&
+        ctrl.awayView && !ctrl.passcodeActive && ![ctrl isUnlockSuppressed] && LM18IsHardwareScreenOn()) {
         [ctrl handleScreenWake];
     }
 }
@@ -5238,8 +5251,9 @@ static BOOL gLM18StatusBarLastChg = NO;
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     [ctrl syncClockAndWidgetsNow];
-    if (!gLM18ReplayingPersistent && !ctrl.isScreenAwake && ctrl.awayView &&
-        !ctrl.passcodeActive && ![ctrl isUnlockSuppressed] && LM18IsHardwareScreenOn()) {
+    if (!gLM18ReplayingPersistent && !ctrl.isScreenAwake && gLM18ScreenWasFullyOff &&
+        (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt >= 0.85) &&
+        ctrl.awayView && !ctrl.passcodeActive && ![ctrl isUnlockSuppressed] && LM18IsHardwareScreenOn()) {
         [ctrl handleScreenWake];
     }
 }
@@ -5248,8 +5262,9 @@ static BOOL gLM18StatusBarLastChg = NO;
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     [ctrl syncClockAndWidgetsNow];
-    if (!gLM18ReplayingPersistent && !ctrl.isScreenAwake && ctrl.awayView &&
-        !ctrl.passcodeActive && ![ctrl isUnlockSuppressed] && LM18IsHardwareScreenOn()) {
+    if (!gLM18ReplayingPersistent && !ctrl.isScreenAwake && gLM18ScreenWasFullyOff &&
+        (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt >= 0.85) &&
+        ctrl.awayView && !ctrl.passcodeActive && ![ctrl isUnlockSuppressed] && LM18IsHardwareScreenOn()) {
         [ctrl handleScreenWake];
     }
 }
@@ -6297,6 +6312,7 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 - (void)turnOnScreenFullyWithBacklightSource:(int)source {
     if (gLM18ReplayingPersistent) return;
     %orig;
+    if (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.85) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         Class acCls = NSClassFromString(@"SBAwayController");
         SBAwayController *ac = (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)])
@@ -6319,8 +6335,10 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
     %orig;
     LM18LockController *ctrl = [LM18LockController sharedController];
     if (factor <= 0.05f) {
+        gLM18LockInitiatedAt = CFAbsoluteTimeGetCurrent();
         [ctrl handleScreenDim];
     } else if (factor > 0.05f) {
+        if (CFAbsoluteTimeGetCurrent() - gLM18LockInitiatedAt < 0.85) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             Class acCls = NSClassFromString(@"SBAwayController");
             SBAwayController *ac = (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)])
@@ -6465,18 +6483,25 @@ static void LM18EnsureListModeForBulletinCell(SBAwayBulletinListController *blc,
 }
 
 - (void)lock {
+    gLM18LockInitiatedAt = CFAbsoluteTimeGetCurrent();
+    gLM18ScreenWasFullyOff = NO;
+    [[LM18LockController sharedController] handleScreenDim];
     %orig;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SBAwayView *av = [self respondsToSelector:@selector(awayView)] ? [self awayView] : nil;
         if (av) {
             [[LM18LockController sharedController] attachToAwayView:av];
         }
-        // Locking is turning the screen off — do NOT replay bulletins here (only replay on real wake!)
         [[LM18LockController sharedController] handleScreenDim];
     });
 }
 
 - (void)frontLocked:(BOOL)locked animate:(BOOL)animate automatically:(BOOL)automatically {
+    if (locked) {
+        gLM18LockInitiatedAt = CFAbsoluteTimeGetCurrent();
+        gLM18ScreenWasFullyOff = NO;
+        [[LM18LockController sharedController] handleScreenDim];
+    }
     %orig;
     if (locked) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
