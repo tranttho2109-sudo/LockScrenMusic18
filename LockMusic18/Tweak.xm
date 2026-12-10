@@ -4051,8 +4051,9 @@ static UIImage *LM18ClearXIconImage(void) {
     }
 
     // 1. Header (Top-edge Padlock + Date + Vertically Centered iOS 18 Clock)
+    CGRect clockFrame = LM18ClockHeaderFrame(bounds);
     if (CGAffineTransformIsIdentity(self.clockHeaderView.transform)) {
-        self.clockHeaderView.frame = LM18ClockHeaderFrame(bounds);
+        self.clockHeaderView.frame = clockFrame;
     }
 
     // 2. Widgets Row (Clock sits dead-center between Date & Widgets, 52pt circles!)
@@ -4110,7 +4111,8 @@ static UIImage *LM18ClearXIconImage(void) {
             self.expandedDimView.frame = bounds;
         }
 
-        CGFloat artTopMin = tall ? (headerY + headerH + 4.0f) : (headerY + headerH - 10.0f);
+        BOOL tall = h >= 520.0f;
+        CGFloat artTopMin = CGRectGetMaxY(clockFrame) + (tall ? 4.0f : -10.0f);
         CGFloat spaceBetween = MAX(80.0f, lowCardY - artTopMin);
         CGFloat padV = tall ? 14.0f : 12.0f;
         CGFloat availH = MAX(86.0f, spaceBetween - padV * 2.0f);
