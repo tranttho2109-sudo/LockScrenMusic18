@@ -40,10 +40,14 @@
 - (int)batteryCapacityAsPercentage;
 - (BOOL)isBatteryCharging;
 - (BOOL)isOnAC;
+- (BOOL)shouldShowNotificationCenterTabControlOnFirstSwipe;
+- (BOOL)isShowingNotificationCenterTabControl;
+- (void)_hideNotificationCenterTabControl;
 @end
 
 @interface SpringBoard : UIApplication
 - (BOOL)launchApplicationWithIdentifier:(NSString *)identifier suspended:(BOOL)suspended;
+- (UIInterfaceOrientation)activeInterfaceOrientation;
 @end
 
 @interface SBMediaController : NSObject
@@ -152,6 +156,7 @@
 @interface SBBulletinListController : NSObject
 + (id)sharedInstance;
 + (id)sharedInstanceIfExists;
+- (BOOL)listViewIsActive;
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
 - (void)observer:(id)observer removeBulletin:(id)bulletin;
 - (void)observer:(id)observer modifyBulletin:(id)bulletin;
@@ -2696,6 +2701,11 @@ static NSString *LM18LoadCustomClockFontName(void) {
 // Single lightweight container for 60fps swipe-up curtain animation
 @property (nonatomic, strong) LM18PassThroughContainer *lockContainer;
 @property (nonatomic, strong) UITableView *notifTableView;
+@property (nonatomic, strong) UIWindow *notificationCenterWindow;
+@property (nonatomic, strong) UITableView *notificationCenterTable;
+@property (nonatomic, strong) UILabel *notificationCenterEmptyLabel;
+@property (nonatomic, strong) UIButton *notificationCenterClearButton;
+@property (nonatomic, assign) BOOL notificationCenterClosing;
 @property (nonatomic, strong) LM18ClockHeaderView *clockHeaderView;
 @property (nonatomic, strong) LM18WidgetsRowView *widgetsRowView;
 @property (nonatomic, strong) LM18NowPlayingCardView *cardView;
@@ -2758,6 +2768,9 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)syncClockAndWidgetsNow;
 - (void)clearAllNotifications;
 - (void)setNotifScrollPerformanceMode:(BOOL)active;
+- (void)showNotificationCenter;
+- (void)closeNotificationCenterAnimated:(BOOL)animated;
+- (void)reloadNotificationCenter;
 @end
 
 static __weak SBAwayBulletinListController *gLM18BulletinListController = nil;
@@ -2766,6 +2779,32 @@ static NSMutableArray *gLM18UnreadNotifs = nil;
 static NSMutableDictionary *gLM18AppIconCache = nil;
 static BOOL gLM18BootstrappedFromNC = NO;
 static BOOL gLM18OpeningNotification = NO;
+
+static SBBulletinListController *LM18SystemBulletinList(void) {
+    SBBulletinListController *list = gLM18NCController;
+    if (list) return list;
+    Class cls = NSClassFromString(@"SBBulletinListController");
+    if ([cls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+        list = [cls sharedInstanceIfExists];
+    }
+    if (!list && [cls respondsToSelector:@selector(sharedInstance)]) {
+        list = [cls sharedInstance];
+    }
+    return list;
+}
+
+static BOOL LM18CanShowNotificationCenter(void) {
+    Class cls = NSClassFromString(@"SBAwayController");
+    if (![cls respondsToSelector:@selector(sharedAwayControllerIfExists)]) return NO;
+    SBAwayController *away = [cls sharedAwayControllerIfExists];
+    if (away && (![away respondsToSelector:@selector(isLocked)] || [away isLocked])) return NO;
+
+    SpringBoard *sb = (SpringBoard *)[UIApplication sharedApplication];
+    UIInterfaceOrientation orientation = [sb respondsToSelector:@selector(activeInterfaceOrientation)]
+        ? [sb activeInterfaceOrientation] : sb.statusBarOrientation;
+    if (orientation == 0) orientation = sb.statusBarOrientation;
+    return orientation == UIInterfaceOrientationPortrait;
+}
 
 static NSString *LM18BulletinKey(id b) {
     if (!b) return nil;
@@ -3013,15 +3052,7 @@ static void LM18ClearBulletinFromSystemObservers(id b, NSString *secID) {
     NSSet *bSet = [NSSet setWithObject:b];
 
     // 1. Clear via Notification Center's BBObserver (syncs with Notification Center & SpringBoard!)
-    SBBulletinListController *nc = gLM18NCController;
-    if (!nc) {
-        Class ncCls = NSClassFromString(@"SBBulletinListController");
-        if (ncCls && [ncCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
-            nc = [ncCls sharedInstanceIfExists];
-        } else if (ncCls && [ncCls respondsToSelector:@selector(sharedInstance)]) {
-            nc = [ncCls sharedInstance];
-        }
-    }
+    SBBulletinListController *nc = LM18SystemBulletinList();
     if (nc) {
         @try {
             id obs = [nc valueForKey:@"_observer"];
@@ -3047,43 +3078,32 @@ static void LM18ClearBulletinFromSystemObservers(id b, NSString *secID) {
 
 static void LM18BootstrapUnreadFromNotificationCenter(void) {
     if (gLM18BootstrappedFromNC) return;
-    SBBulletinListController *nc = gLM18NCController;
-    if (!nc) {
-        Class ncCls = NSClassFromString(@"SBBulletinListController");
-        if (ncCls && [ncCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
-            nc = [ncCls sharedInstanceIfExists];
-        } else if (ncCls && [ncCls respondsToSelector:@selector(sharedInstance)]) {
-            nc = [ncCls sharedInstance];
-        }
-    }
+    SBBulletinListController *nc = LM18SystemBulletinList();
     if (!nc) return;
-    gLM18BootstrappedFromNC = YES;
     gLM18NCController = nc;
 
-    @try {
-        id sections = [nc valueForKey:@"_listSections"];
-        if (![sections isKindOfClass:[NSArray class]]) {
-            sections = [nc valueForKey:@"_sections"];
-        }
-        if ([sections isKindOfClass:[NSArray class]]) {
-            for (id sec in (NSArray *)sections) {
-                id bs = nil;
-                @try {
-                    if ([sec respondsToSelector:@selector(bulletins)]) {
-                        bs = [(LM18BulletinItemStub *)sec bulletins];
-                    } else {
-                        bs = [sec valueForKey:@"_bulletins"];
-                    }
-                } @catch (NSException *e) {
-                }
-                if ([bs isKindOfClass:[NSArray class]]) {
-                    for (id b in (NSArray *)bs) {
-                        LM18UpsertUnreadBulletin(b, NO);
-                    }
-                }
+    NSArray *sections = nil;
+    for (NSString *key in [NSArray arrayWithObjects:@"_listSections", @"_sections", nil]) {
+        @try {
+            id value = [nc valueForKey:key];
+            if ([value isKindOfClass:[NSArray class]]) {
+                sections = value;
+                break;
             }
+        } @catch (NSException *e) {
         }
-    } @catch (NSException *e) {
+    }
+    if (!sections) return;
+    gLM18BootstrappedFromNC = YES;
+    for (id section in sections) {
+        @try {
+            id bulletins = [section respondsToSelector:@selector(bulletins)]
+                ? [(LM18BulletinItemStub *)section bulletins] : [section valueForKey:@"_bulletins"];
+            if ([bulletins isKindOfClass:[NSArray class]]) {
+                for (id bulletin in (NSArray *)bulletins) LM18UpsertUnreadBulletin(bulletin, NO);
+            }
+        } @catch (NSException *e) {
+        }
     }
 }
 
@@ -3484,6 +3504,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if (self.notifTableView) {
         [self.notifTableView reloadData];
     }
+    [self reloadNotificationCenter];
     if (self.awayView && ![self isUnlockSuppressed]) {
         if (isNewIncoming) {
             [self resetNotificationScrollAnimated:NO];
@@ -3494,6 +3515,136 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
 - (void)handleNewNotificationOrAlert {
     [self handleNotificationsDataChanged:YES];
+}
+
+#pragma mark - Notification Center
+
+- (void)reloadNotificationCenter {
+    [self.notificationCenterTable reloadData];
+    BOOL hasNotifications = gLM18UnreadNotifs.count > 0;
+    self.notificationCenterEmptyLabel.hidden = hasNotifications;
+    self.notificationCenterClearButton.hidden = !hasNotifications;
+}
+
+- (UIButton *)notificationCenterButtonWithTitle:(NSString *)title action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [button setTitleColor:[UIColor colorWithWhite:1.0f alpha:0.55f] forState:UIControlStateHighlighted];
+    button.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)showNotificationCenter {
+    if (self.notificationCenterWindow || !LM18CanShowNotificationCenter()) return;
+    LM18BootstrapUnreadFromNotificationCenter();
+
+    CGRect bounds = [UIScreen mainScreen].bounds;
+    CGFloat width = bounds.size.width;
+    CGFloat height = bounds.size.height;
+    BOOL vietnamese = LM18IsVietnamese();
+
+    UIWindow *window = [[UIWindow alloc] initWithFrame:bounds];
+    window.windowLevel = UIWindowLevelStatusBar + 1.0f;
+    window.clipsToBounds = YES;
+    UIView *panel = [[UIView alloc] initWithFrame:window.bounds];
+    panel.backgroundColor = [UIColor colorWithRed:0.08f green:0.09f blue:0.13f alpha:1.0f];
+    CAGradientLayer *background = [CAGradientLayer layer];
+    background.frame = panel.bounds;
+    background.colors = [NSArray arrayWithObjects:
+        (__bridge id)[UIColor colorWithRed:0.19f green:0.23f blue:0.31f alpha:1.0f].CGColor,
+        (__bridge id)panel.backgroundColor.CGColor, nil];
+    [panel.layer addSublayer:background];
+    [window addSubview:panel];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14.0f, 24.0f, width - 116.0f, 36.0f)];
+    title.backgroundColor = [UIColor clearColor];
+    title.textColor = [UIColor whiteColor];
+    title.font = [UIFont boldSystemFontOfSize:20.0f];
+    title.adjustsFontSizeToFitWidth = YES;
+    title.minimumScaleFactor = 0.78f;
+    title.text = vietnamese ? @"Trung t\u00e2m th\u00f4ng b\u00e1o" : @"Notification Center";
+    [panel addSubview:title];
+
+    UIButton *clear = [self notificationCenterButtonWithTitle:(vietnamese ? @"X\u00f3a h\u1ebft" : @"Clear All")
+                                                     action:@selector(onNotificationCenterClearTapped)];
+    clear.frame = CGRectMake(width - 94.0f, 20.0f, 84.0f, 44.0f);
+    [panel addSubview:clear];
+
+    CGRect listFrame = CGRectMake(0.0f, 68.0f, width, height - 116.0f);
+    UITableView *table = [[UITableView alloc] initWithFrame:listFrame style:UITableViewStylePlain];
+    table.backgroundColor = [UIColor clearColor];
+    table.opaque = NO;
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.dataSource = self;
+    table.delegate = self;
+    [panel addSubview:table];
+
+    UILabel *empty = [[UILabel alloc] initWithFrame:CGRectInset(listFrame, 18.0f, 0.0f)];
+    empty.backgroundColor = [UIColor clearColor];
+    empty.textColor = [UIColor colorWithWhite:1.0f alpha:0.70f];
+    empty.textAlignment = NSTextAlignmentCenter;
+    empty.font = [UIFont systemFontOfSize:16.0f];
+    empty.text = vietnamese ? @"Kh\u00f4ng c\u00f3 th\u00f4ng b\u00e1o" : @"No Notifications";
+    [panel addSubview:empty];
+
+    UIButton *close = [self notificationCenterButtonWithTitle:(vietnamese ? @"\u0110\u00f3ng" : @"Close")
+                                                     action:@selector(onNotificationCenterClose)];
+    close.frame = CGRectMake(0.0f, height - 48.0f, width, 48.0f);
+    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self
+                                                                               action:@selector(onNotificationCenterClose)];
+    swipe.direction = UISwipeGestureRecognizerDirectionUp;
+    [close addGestureRecognizer:swipe];
+    [panel addSubview:close];
+
+    self.notificationCenterWindow = window;
+    self.notificationCenterTable = table;
+    self.notificationCenterEmptyLabel = empty;
+    self.notificationCenterClearButton = clear;
+    [self reloadNotificationCenter];
+
+    panel.transform = CGAffineTransformMakeTranslation(0.0f, -height);
+    window.hidden = NO;
+    LM18FluidAnimate(0.28, ^{
+        panel.transform = CGAffineTransformIdentity;
+    }, nil);
+}
+
+- (void)closeNotificationCenterAnimated:(BOOL)animated {
+    UIWindow *window = self.notificationCenterWindow;
+    if (!window || (animated && self.notificationCenterClosing)) return;
+    self.notificationCenterClosing = YES;
+    window.userInteractionEnabled = NO;
+
+    if (animated) {
+        LM18SmoothAnimate(0.22, ^{
+            window.alpha = 0.0f;
+        }, ^(BOOL finished) {
+            if (self.notificationCenterWindow == window) [self closeNotificationCenterAnimated:NO];
+        });
+        return;
+    }
+
+    window.hidden = YES;
+    self.notificationCenterWindow = nil;
+    self.notificationCenterTable = nil;
+    self.notificationCenterEmptyLabel = nil;
+    self.notificationCenterClearButton = nil;
+    self.notificationCenterClosing = NO;
+}
+
+- (void)onNotificationCenterClose {
+    [self closeNotificationCenterAnimated:YES];
+}
+
+- (void)onNotificationCenterClearTapped {
+    NSArray *entries = [gLM18UnreadNotifs copy];
+    [gLM18UnreadNotifs removeAllObjects];
+    [self handleNotificationsDataChanged:NO];
+    for (NSDictionary *entry in entries) {
+        LM18ClearBulletinFromSystemObservers([entry objectForKey:@"bulletin"], [entry objectForKey:@"sectionID"]);
+    }
 }
 
 #pragma mark - View Creation, Layout & Z-Order (60fps Single Container)
@@ -4743,8 +4894,11 @@ static UIImage *LM18ClearXIconImage(void) {
 }
 
 - (void)notifCardCellDidTap:(LM18NotifCardCell *)cell {
-    if (!cell || !self.notifTableView || !gLM18UnreadNotifs) return;
-    NSIndexPath *ip = [self.notifTableView indexPathForCell:cell];
+    if (!cell || !gLM18UnreadNotifs) return;
+    NSIndexPath *ip = [self.notificationCenterTable indexPathForCell:cell];
+    BOOL fromCenter = (ip != nil);
+    if (fromCenter && (self.notificationCenterClosing || !LM18CanShowNotificationCenter())) return;
+    if (!ip) ip = [self.notifTableView indexPathForCell:cell];
     if (!ip || ip.row < 0 || ip.row >= (NSInteger)gLM18UnreadNotifs.count) return;
 
     NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)ip.row];
@@ -4753,6 +4907,12 @@ static UIImage *LM18ClearXIconImage(void) {
 
     [gLM18UnreadNotifs removeObjectAtIndex:(NSUInteger)ip.row];
     LM18ClearBulletinFromSystemObservers(b, secID);
+    if (fromCenter) {
+        [self closeNotificationCenterAnimated:NO];
+        [self handleNotificationsDataChanged:NO];
+        [self launchBundleIdentifier:secID];
+        return;
+    }
     [self.notifTableView reloadData];
     if (self.awayView) [self layoutForAwayView:self.awayView];
 
@@ -4773,8 +4933,11 @@ static UIImage *LM18ClearXIconImage(void) {
 }
 
 - (void)notifCardCellDidRequestDelete:(LM18NotifCardCell *)cell {
-    if (!cell || !self.notifTableView || !gLM18UnreadNotifs) return;
-    NSIndexPath *ip = [self.notifTableView indexPathForCell:cell];
+    if (!cell || !gLM18UnreadNotifs) return;
+    NSIndexPath *ip = [self.notificationCenterTable indexPathForCell:cell];
+    BOOL fromCenter = (ip != nil);
+    if (fromCenter && (self.notificationCenterClosing || !LM18CanShowNotificationCenter())) return;
+    if (!ip) ip = [self.notifTableView indexPathForCell:cell];
     if (!ip || ip.row < 0 || ip.row >= (NSInteger)gLM18UnreadNotifs.count) {
         [cell resetSlideVisuals];
         return;
@@ -4787,6 +4950,10 @@ static UIImage *LM18ClearXIconImage(void) {
     [gLM18UnreadNotifs removeObjectAtIndex:(NSUInteger)ip.row];
     LM18ClearBulletinFromSystemObservers(b, secID);
 
+    if (fromCenter) {
+        [self handleNotificationsDataChanged:NO];
+        return;
+    }
     if (gLM18UnreadNotifs.count == 0) {
         [self.notifTableView reloadData];
         [self resetNotificationScrollAnimated:YES];
@@ -4868,6 +5035,7 @@ static UIImage *LM18ClearXIconImage(void) {
 }
 
 - (void)handleScreenDim {
+    [self closeNotificationCenterAnimated:NO];
     self.isScreenAwake = NO;
     [self stopClockTimer];
     [self updateProgressTimerRunning:NO];
@@ -5370,6 +5538,86 @@ static void LM18RunOnMainSyncOrAsync(void (^block)(void)) {
         dispatch_async(dispatch_get_main_queue(), block);
     }
 }
+
+static BOOL gLM18NotificationCenterSwipe = NO;
+static CGFloat gLM18NotificationCenterStartY = 0.0f;
+
+%hook SBUIController
+
+- (void)_showNotificationsGestureBeganWithLocation:(CGPoint)location {
+    gLM18NotificationCenterSwipe = NO;
+    LM18LockController *controller = [LM18LockController sharedController];
+    [controller closeNotificationCenterAnimated:NO];
+
+    CGFloat width = [UIScreen mainScreen].bounds.size.width;
+    if (location.x < 0.0f || location.x >= width * (2.0f / 3.0f) || !LM18CanShowNotificationCenter()) {
+        %orig;
+        return;
+    }
+
+    SBBulletinListController *stock = LM18SystemBulletinList();
+    if (!stock || ![stock respondsToSelector:@selector(listViewIsActive)] || [stock listViewIsActive]) {
+        %orig;
+        return;
+    }
+
+    BOOL hasTab = [self respondsToSelector:@selector(isShowingNotificationCenterTabControl)]
+        && [self isShowingNotificationCenterTabControl];
+    if ((!hasTab && [self respondsToSelector:@selector(shouldShowNotificationCenterTabControlOnFirstSwipe)]
+        && [self shouldShowNotificationCenterTabControlOnFirstSwipe])
+        || (hasTab && ![self respondsToSelector:@selector(_hideNotificationCenterTabControl)])) {
+        %orig;
+        return;
+    }
+    if (hasTab) [self _hideNotificationCenterTabControl];
+
+    gLM18NotificationCenterSwipe = YES;
+    gLM18NotificationCenterStartY = location.y;
+}
+
+- (void)_showNotificationsGestureChangedWithLocation:(CGPoint)location velocity:(CGPoint)velocity {
+    if (!gLM18NotificationCenterSwipe) %orig;
+}
+
+- (void)_showNotificationsGestureEndedWithLocation:(CGPoint)location velocity:(CGPoint)velocity {
+    if (!gLM18NotificationCenterSwipe) {
+        %orig;
+        return;
+    }
+    gLM18NotificationCenterSwipe = NO;
+    CGFloat distance = location.y - gLM18NotificationCenterStartY;
+    if (distance >= 60.0f || (distance >= 16.0f && velocity.y >= 520.0f)) {
+        [[LM18LockController sharedController] showNotificationCenter];
+    }
+}
+
+- (void)_showNotificationsGestureCancelled {
+    if (!gLM18NotificationCenterSwipe) %orig;
+    gLM18NotificationCenterSwipe = NO;
+}
+
+- (void)_showNotificationsGestureFailed {
+    if (!gLM18NotificationCenterSwipe) %orig;
+    gLM18NotificationCenterSwipe = NO;
+}
+
+- (BOOL)clickedMenuButton {
+    LM18LockController *controller = [LM18LockController sharedController];
+    if (controller.notificationCenterWindow) {
+        [controller closeNotificationCenterAnimated:NO];
+        return YES;
+    }
+    return %orig;
+}
+
+- (void)activeInterfaceOrientationWillChangeToOrientation:(int)orientation {
+    if (orientation != UIInterfaceOrientationPortrait) {
+        [[LM18LockController sharedController] closeNotificationCenterAnimated:NO];
+    }
+    %orig;
+}
+
+%end
 
 %hook SBAwayBulletinListView
 
