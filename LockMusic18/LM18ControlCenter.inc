@@ -1,5 +1,25 @@
 #import "LM18ControlCenterServices.inc"
 
+static CFTimeInterval gLM18ControlCenterVolumeHUDUntil;
+
+static BOOL LM18ShouldSuppressControlCenterVolumeHUD(id view) {
+    if (gLM18ControlCenterVolumeHUDUntil <= CACurrentMediaTime()) return NO;
+    Class volumeClass = NSClassFromString(@"SBVolumeHUDView");
+    Class ringerClass = NSClassFromString(@"SBRingerHUDView");
+    return volumeClass && [view isKindOfClass:volumeClass] && (!ringerClass || ![view isKindOfClass:ringerClass]);
+}
+
+static CGImageRef LM18CreateControlCenterScreenImage(void) {
+    typedef CGImageRef (*ScreenImageFunction)(void);
+    static ScreenImageFunction capture;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        capture = (ScreenImageFunction)dlsym(RTLD_DEFAULT, "UICreateScreenImage");
+        if (!capture) capture = (ScreenImageFunction)dlsym(RTLD_DEFAULT, "UIGetScreenImage");
+    });
+    return capture ? capture() : NULL;
+}
+
 typedef NS_ENUM(NSUInteger, LM18ControlCenterPresentation) {
     LM18ControlCenterHidden,
     LM18ControlCenterRevealing,
@@ -213,6 +233,50 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     return image;
 }
 
+@interface LM18ControlCenterButton : UIButton
+@property (nonatomic, assign) CFTimeInterval pressedAt;
+@property (nonatomic, assign) NSUInteger pressSequence;
+@end
+
+@implementation LM18ControlCenterButton
+
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) self.adjustsImageWhenHighlighted = NO;
+    return self;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    BOOL changed = highlighted != self.highlighted;
+    [super setHighlighted:highlighted];
+    if (!changed) return;
+    NSUInteger sequence = ++self.pressSequence;
+    if (highlighted) {
+        self.pressedAt = CACurrentMediaTime();
+        LM18SmoothAnimate(0.08, ^{
+            self.transform = CGAffineTransformMakeScale(0.94f, 0.94f);
+        }, nil);
+        return;
+    }
+
+    // Keep a quick tap visible for at least a few frames before easing back.
+    CFTimeInterval remaining = 0.07 - (CACurrentMediaTime() - self.pressedAt);
+    void (^releasePress)(void) = ^{
+        if (self.pressSequence != sequence) return;
+        LM18SmoothAnimate(0.16, ^{
+            self.transform = CGAffineTransformIdentity;
+        }, nil);
+    };
+    if (remaining > 0.0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int32_t)(remaining * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), releasePress);
+    } else {
+        releasePress();
+    }
+}
+
+@end
+
 @interface LM18ControlSlider : UIControl
 @property (nonatomic, strong) UIView *track;
 @property (nonatomic, strong) UIView *fill;
@@ -220,6 +284,11 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 @property (nonatomic, strong) UIImageView *filledGlyph;
 @property (nonatomic, assign) BOOL vertical;
 @property (nonatomic, assign) CGFloat value;
+@property (nonatomic, assign) CGPoint dragOrigin;
+@property (nonatomic, assign) CGFloat dragStartValue;
+@property (nonatomic, assign) BOOL adjusting;
+@property (nonatomic, assign) CGFloat lastSentValue;
+@property (nonatomic, assign) CFTimeInterval lastValueEvent;
 - (id)initWithFrame:(CGRect)frame vertical:(BOOL)vertical icon:(UIImage *)icon filledIcon:(UIImage *)filledIcon;
 @end
 
@@ -277,18 +346,50 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     [self setNeedsLayout];
 }
 
+- (void)sendValueChangeIfNeeded:(BOOL)final {
+    if (self.lastSentValue == self.value) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (self.vertical && !final && now - self.lastValueEvent < 1.0 / 30.0) return;
+    self.lastValueEvent = now;
+    self.lastSentValue = self.value;
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+
 - (void)updateValueWithTouch:(UITouch *)touch {
     if (!touch) return;
     CGPoint point = [touch locationInView:self];
-    CGFloat value = self.vertical ? 1.0f - point.y / MAX(1.0f, self.bounds.size.height)
-                                 : point.x / MAX(1.0f, self.bounds.size.width);
-    CGFloat oldValue = self.value;
-    self.value = value;
-    if (self.value != oldValue) [self sendActionsForControlEvents:UIControlEventValueChanged];
+    if (self.vertical) {
+        CGFloat dy = point.y - self.dragOrigin.y;
+        if (!self.adjusting) {
+            CGFloat dx = point.x - self.dragOrigin.x;
+            if (fabsf(dy) < 4.0f || fabsf(dy) < fabsf(dx)) return;
+            self.adjusting = YES;
+            self.dragOrigin = CGPointMake(point.x, self.dragOrigin.y + copysignf(4.0f, dy));
+            dy = point.y - self.dragOrigin.y;
+        }
+        CGFloat nextValue = self.dragStartValue - dy / MAX(1.0f, self.bounds.size.height);
+        self.value = nextValue;
+        if (nextValue < 0.0f || nextValue > 1.0f) {
+            // Let a reversal take effect immediately at either limit.
+            self.dragOrigin = point;
+            self.dragStartValue = self.value;
+        }
+    } else {
+        self.value = point.x / MAX(1.0f, self.bounds.size.width);
+    }
+    [self sendValueChangeIfNeeded:NO];
 }
 
 - (BOOL)beginTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
-    [self updateValueWithTouch:touch];
+    self.lastSentValue = self.value;
+    self.lastValueEvent = 0.0;
+    if (self.vertical) {
+        self.dragOrigin = [touch locationInView:self];
+        self.dragStartValue = self.value;
+        self.adjusting = NO;
+    } else {
+        [self updateValueWithTouch:touch];
+    }
     return YES;
 }
 
@@ -299,7 +400,18 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 
 - (void)endTrackingWithTouch:(UITouch *)touch withEvent:(UIEvent *)event {
     [self updateValueWithTouch:touch];
+    if (self.vertical) {
+        if (self.adjusting) [self sendValueChangeIfNeeded:YES];
+        self.adjusting = NO;
+        return;
+    }
     [self sendActionsForControlEvents:UIControlEventEditingDidEnd];
+}
+
+- (void)cancelTrackingWithEvent:(UIEvent *)event {
+    if (self.vertical && self.adjusting) [self sendValueChangeIfNeeded:YES];
+    self.adjusting = NO;
+    [super cancelTrackingWithEvent:event];
 }
 
 - (void)accessibilityIncrement {
@@ -340,11 +452,11 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 @property (nonatomic, assign) LM18ControlCenterPresentation presentation;
 @property (nonatomic, assign) CGFloat progress;
 @property (nonatomic, assign) NSUInteger transition;
+@property (nonatomic, assign) NSUInteger backdropGeneration;
 - (BOOL)isVisible;
 - (BOOL)acceptsMediaUpdates;
 - (void)schedulePreparation;
 - (void)discardPreparedInterface;
-- (void)invalidateBackdrop;
 - (void)trackRevealAtDistance:(CGFloat)distance;
 - (void)finishRevealAtDistance:(CGFloat)distance velocity:(CGFloat)velocity;
 - (void)cancelReveal;
@@ -375,8 +487,7 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 
 - (UIButton *)makeControlAt:(CGRect)frame icon:(LM18ControlIcon)icon size:(CGFloat)size title:(NSString *)title
                     control:(LM18Control)control showsTitle:(BOOL)showsTitle {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.frame = frame;
+    UIButton *button = [[LM18ControlCenterButton alloc] initWithFrame:frame];
     button.tag = control;
     button.accessibilityLabel = title;
     button.backgroundColor = LM18ControlSurfaceColor();
@@ -404,20 +515,19 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 }
 
 - (void)addPowerButtonAt:(CGRect)frame icon:(LM18ControlIcon)icon title:(NSString *)title control:(LM18Control)control {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIButton *button = [[LM18ControlCenterButton alloc] initWithFrame:frame];
     button.tag = control;
-    button.frame = frame;
-    button.backgroundColor = [UIColor colorWithRed:0.11f green:0.14f blue:0.20f alpha:0.48f];
-    button.layer.cornerRadius = frame.size.height * 0.5f;
     button.accessibilityLabel = title;
-    [button setImage:LM18DrawControlIcon(icon, 24.0f, nil) forState:UIControlStateNormal];
-    [button addTarget:self action:@selector(onControlTapped:) forControlEvents:UIControlEventTouchUpInside];
+    button.accessibilityHint = LM18ControlText(@"Ch\u1ea1m v\u00e0 gi\u1eef \u0111\u1ec3 m\u1edf x\u00e1c nh\u1eadn", @"Touch and hold to open confirmation");
+    [button setImage:LM18DrawControlIcon(icon, 18.0f, nil) forState:UIControlStateNormal];
+    UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onPowerButtonHeld:)];
+    hold.minimumPressDuration = 0.60;
+    [button addGestureRecognizer:hold];
     [self.controls addSubview:button];
 }
 
 - (UIButton *)mediaButtonAt:(CGRect)frame image:(UIImage *)image label:(NSString *)label action:(SEL)action parent:(UIView *)parent {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.frame = frame;
+    UIButton *button = [[LM18ControlCenterButton alloc] initWithFrame:frame];
     button.accessibilityLabel = label;
     [button setImage:image forState:UIControlStateNormal];
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
@@ -489,7 +599,7 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.window.clipsToBounds = YES;
 
     self.backdrop = [[UIView alloc] initWithFrame:bounds];
-    self.backdrop.backgroundColor = [UIColor colorWithRed:0.20f green:0.26f blue:0.36f alpha:1.0f];
+    self.backdrop.backgroundColor = [UIColor colorWithRed:0.13f green:0.18f blue:0.25f alpha:0.55f];
     self.backdrop.userInteractionEnabled = NO;
     [self.window addSubview:self.backdrop];
     self.backdropImage = [[UIImageView alloc] initWithFrame:bounds];
@@ -582,9 +692,6 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         || __atomic_load_n(&gLM18NotificationCenterVisible, __ATOMIC_RELAXED) || !LM18CanShowNotificationCenter()) return;
     [self.services prepare];
     [self buildInterfaceIfNeeded];
-    if (!self.backdropImage.image) {
-        self.backdropImage.image = LM18BlurredImageFromImage(LM18LockWallpaperImage(), self.window.bounds.size);
-    }
     [self refreshControls];
     [self.delegate refreshNowPlayingAnimated:NO];
 }
@@ -612,11 +719,31 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.trackKey = nil;
 }
 
-- (void)invalidateBackdrop {
-    if (![self isVisible]) {
-        self.backdropImage.image = nil;
-        [self schedulePreparation];
+- (void)captureBackdropForReveal {
+    NSUInteger generation = ++self.backdropGeneration;
+    CGImageRef screen = LM18CreateControlCenterScreenImage();
+    if (!screen) return;
+    if (CGImageGetWidth(screen) >= CGImageGetHeight(screen)) {
+        CGImageRelease(screen);
+        return;
     }
+
+    CGSize bounds = self.window.bounds.size;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        @autoreleasepool {
+            UIImage *blur = LM18BlurredImageFromImage([UIImage imageWithCGImage:screen], bounds);
+            CGImageRelease(screen);
+            if (!blur) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self.backdropGeneration != generation || self.window.hidden) return;
+                if (self.presentation == LM18ControlCenterSettling && self.progress == 0.0f) return;
+                self.backdropImage.image = blur;
+                LM18SmoothAnimate(0.12, ^{
+                    self.backdropImage.alpha = 1.0f;
+                }, nil);
+            });
+        }
+    });
 }
 
 - (void)updateMusicWithTitle:(NSString *)title artist:(NSString *)artist trackKey:(NSString *)trackKey
@@ -681,34 +808,41 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     [button setAttributedTitle:displayTitle forState:UIControlStateSelected];
 }
 
-- (void)refreshControls {
-    for (UIButton *button in self.switchButtons) {
-        LM18Control control = (LM18Control)button.tag;
-        NSInteger state = [self stateForControl:control];
-        button.enabled = state >= 0;
-        button.alpha = state >= 0 ? 1.0f : 0.52f;
-        BOOL active = state == 1;
-        if (button.selected != active) {
-            button.selected = active;
-            button.backgroundColor = active ? [UIColor colorWithRed:0.94f green:0.97f blue:1.0f alpha:1.0f]
-                                            : LM18ControlSurfaceColor();
-        }
-        NSString *value = nil;
-        if (state >= 0) {
-            if (control == LM18ControlRotation) {
-                value = active ? LM18ControlText(@"\u0110\u00e3 kh\u00f3a", @"Locked")
-                               : LM18ControlText(@"\u0110\u00e3 m\u1edf", @"Unlocked");
-            } else {
-                value = active ? LM18ControlText(@"B\u1eadt", @"On") : LM18ControlText(@"T\u1eaft", @"Off");
-            }
-        }
-        if (button.accessibilityValue != value && ![button.accessibilityValue isEqualToString:value]) {
-            if (control == LM18ControlRotation || control == LM18ControlFlashlight) {
-                [self updateStateTitleForButton:button value:value];
-            }
-            button.accessibilityValue = value;
+- (void)refreshSwitchButton:(UIButton *)button {
+    LM18Control control = (LM18Control)button.tag;
+    NSInteger state = [self stateForControl:control];
+    button.enabled = state >= 0;
+    button.alpha = state >= 0 ? 1.0f : 0.52f;
+    BOOL active = state == 1;
+    if (button.selected != active) {
+        button.selected = active;
+        UIColor *color = active ? [UIColor colorWithRed:0.94f green:0.97f blue:1.0f alpha:1.0f]
+                                : LM18ControlSurfaceColor();
+        if (self.presentation == LM18ControlCenterOpen) {
+            LM18SmoothAnimate(0.14, ^{ button.backgroundColor = color; }, nil);
+        } else {
+            button.backgroundColor = color;
         }
     }
+    NSString *value = nil;
+    if (state >= 0) {
+        if (control == LM18ControlRotation) {
+            value = active ? LM18ControlText(@"\u0110\u00e3 kh\u00f3a", @"Locked")
+                           : LM18ControlText(@"\u0110\u00e3 m\u1edf", @"Unlocked");
+        } else {
+            value = active ? LM18ControlText(@"B\u1eadt", @"On") : LM18ControlText(@"T\u1eaft", @"Off");
+        }
+    }
+    if (button.accessibilityValue != value && ![button.accessibilityValue isEqualToString:value]) {
+        if (control == LM18ControlRotation || control == LM18ControlFlashlight) {
+            [self updateStateTitleForButton:button value:value];
+        }
+        button.accessibilityValue = value;
+    }
+}
+
+- (void)refreshControls {
+    for (UIButton *button in self.switchButtons) [self refreshSwitchButton:button];
     if (!self.brightness.tracking) self.brightness.value = [UIScreen mainScreen].brightness;
     if (!self.volume.tracking) self.volume.value = [self.delegate cardCurrentSystemVolume:nil];
 }
@@ -719,29 +853,47 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     [self.delegate refreshNowPlayingAnimated:NO];
 }
 
-- (void)onControlTapped:(UIButton *)button {
-    if (self.presentation != LM18ControlCenterOpen) return;
+- (void)refreshAfterToggle {
+    if (self.presentation == LM18ControlCenterOpen) [self refreshControls];
+}
+
+- (void)applyControlTap:(UIButton *)button {
     LM18Control control = (LM18Control)button.tag;
     if (control == LM18ControlAlarm) {
         [self closeAnimated:NO];
         [self.delegate openClockAlarm];
         return;
     }
-    if (control == LM18ControlRespring || control == LM18ControlPower) {
-        [self confirmPowerAction:control];
-        return;
-    }
     NSInteger state = [self stateForControl:control];
     if (state < 0) return;
     if (control == LM18ControlFlashlight) [self.delegate setTorchEnabled:(state == 0)];
     else [self.services setState:(state == 0) forControl:control];
-    [self refreshControls];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 280 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (self.presentation == LM18ControlCenterOpen) [self refreshControls];
+    [self refreshSwitchButton:button];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshAfterToggle) object:nil];
+    [self performSelector:@selector(refreshAfterToggle) withObject:nil afterDelay:0.28];
+}
+
+- (void)onControlTapped:(UIButton *)button {
+    if (self.presentation != LM18ControlCenterOpen) return;
+    NSUInteger transition = self.transition;
+    // Give the press feedback a frame before calling the legacy system services.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 55 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (self.presentation == LM18ControlCenterOpen && self.transition == transition) {
+            [self applyControlTap:button];
+        }
     });
 }
 
+- (void)onPowerButtonHeld:(UILongPressGestureRecognizer *)hold {
+    if (hold.state != UIGestureRecognizerStateBegan) return;
+    UIButton *button = (UIButton *)hold.view;
+    button.highlighted = NO;
+    [self confirmPowerAction:(LM18Control)button.tag];
+}
+
 - (void)confirmPowerAction:(LM18Control)control {
+    if (control != LM18ControlRespring && control != LM18ControlPower) return;
+    if (self.presentation != LM18ControlCenterOpen || !LM18CanShowNotificationCenter()) return;
     SpringBoard *springBoard = (SpringBoard *)[UIApplication sharedApplication];
     SEL action = control == LM18ControlRespring ? @selector(relaunchSpringBoard) : @selector(powerDown);
     if (![springBoard respondsToSelector:action]) return;
@@ -771,7 +923,10 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 }
 
 - (void)onVolume:(LM18ControlSlider *)slider {
-    if (self.presentation == LM18ControlCenterOpen) [self.delegate card:nil didChangeVolume:(float)slider.value];
+    if (self.presentation != LM18ControlCenterOpen) return;
+    // SpringBoard can present the HUD from a volume notification after the setter returns.
+    gLM18ControlCenterVolumeHUDUntil = CACurrentMediaTime() + 0.35;
+    [self.delegate setControlCenterVolume:(float)slider.value];
 }
 
 - (void)onSeek {
@@ -797,6 +952,9 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         self.presentation = LM18ControlCenterRevealing;
         self.controls.userInteractionEnabled = NO;
         self.progress = 0.0f;
+        self.backdropImage.alpha = 0.0f;
+        // Capture while the overlay window is still hidden.
+        [self captureBackdropForReveal];
         self.window.hidden = NO;
     }
     if (self.presentation == LM18ControlCenterRevealing) {
@@ -823,7 +981,12 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 - (void)finishClosing {
     [self.refreshTimer invalidate];
     self.refreshTimer = nil;
+    gLM18ControlCenterVolumeHUDUntil = 0.0;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshAfterToggle) object:nil];
     self.window.hidden = YES;
+    self.backdropGeneration++;
+    [self.backdropImage.layer removeAllAnimations];
+    self.backdropImage.image = nil;
     self.presentation = LM18ControlCenterHidden;
     self.progress = 0.0f;
     [self schedulePreparation];

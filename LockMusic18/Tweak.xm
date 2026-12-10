@@ -56,6 +56,8 @@
 - (UIInterfaceOrientation)activeInterfaceOrientation;
 @end
 
+struct __GSEvent;
+
 @interface SBMediaController : NSObject
 + (id)sharedInstance;
 - (BOOL)isPlaying;
@@ -73,6 +75,8 @@
 - (void)_nowPlayingAppIsPlayingDidChange;
 - (float)volume;
 - (void)setVolume:(float)volume;
+- (BOOL)suppressHUD;
+- (void)setSuppressHUD:(BOOL)suppressHUD;
 @end
 
 @interface SBAwayView : UIView
@@ -2739,6 +2743,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)seekToFraction:(float)fraction duration:(double)duration;
 - (void)setTorchEnabled:(BOOL)enabled;
 - (void)openClockAlarm;
+- (void)setControlCenterVolume:(float)volume;
 @end
 
 @interface LM18LockController : NSObject <LM18ControlCenterDelegate, UIGestureRecognizerDelegate, UITableViewDataSource, UITableViewDelegate, LM18NotifCardCellDelegate>
@@ -5708,14 +5713,32 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     return [MPMusicPlayerController iPodMusicPlayer].volume;
 }
 
-- (void)card:(LM18NowPlayingCardView *)card didChangeVolume:(float)volume {
+- (void)setSystemVolume:(float)volume suppressHUD:(BOOL)suppressHUD {
     float v = MAX(0.0f, MIN(1.0f, volume));
     SBMediaController *mc = [self mediaController];
     if (mc && [mc respondsToSelector:@selector(setVolume:)]) {
-        [mc setVolume:v];
+        if (suppressHUD && [mc respondsToSelector:@selector(suppressHUD)] && [mc respondsToSelector:@selector(setSuppressHUD:)]) {
+            BOOL previous = [mc suppressHUD];
+            [mc setSuppressHUD:YES];
+            @try {
+                [mc setVolume:v];
+            } @finally {
+                [mc setSuppressHUD:previous];
+            }
+        } else {
+            [mc setVolume:v];
+        }
     } else {
         [MPMusicPlayerController iPodMusicPlayer].volume = v;
     }
+}
+
+- (void)card:(LM18NowPlayingCardView *)card didChangeVolume:(float)volume {
+    [self setSystemVolume:volume suppressHUD:NO];
+}
+
+- (void)setControlCenterVolume:(float)volume {
+    [self setSystemVolume:volume suppressHUD:YES];
 }
 
 @end
@@ -5863,6 +5886,18 @@ static int gLM18StatusBarLastPct = -1;
 static BOOL gLM18StatusBarLastChg = NO;
 
 %group LM18SpringBoardHooks
+
+%hook SBHUDController
+
+- (void)presentHUDView:(id)view {
+    if (!LM18ShouldSuppressControlCenterVolumeHUD(view)) %orig;
+}
+
+- (void)presentHUDView:(id)view autoDismissWithDelay:(NSTimeInterval)delay {
+    if (!LM18ShouldSuppressControlCenterVolumeHUD(view)) %orig;
+}
+
+%end
 
 %hook UIStatusBarBackgroundView
 
@@ -6172,15 +6207,6 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
         [controller.controlCenter closeAnimated:NO];
     }
     %orig;
-}
-
-%end
-
-%hook SBWallpaperView
-
-- (void)_wallpaperChanged {
-    %orig;
-    if (self.window) [[[LM18LockController sharedController] controlCenter] invalidateBackdrop];
 }
 
 %end
@@ -6567,6 +6593,11 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
 %end
 
 %hook SBMediaController
+
+- (void)handleVolumeEvent:(struct __GSEvent *)event {
+    gLM18ControlCenterVolumeHUDUntil = 0.0;
+    %orig;
+}
 
 - (void)_nowPlayingInfoChanged {
     %orig;

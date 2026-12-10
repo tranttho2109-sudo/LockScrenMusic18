@@ -1,6 +1,6 @@
 Package: com.solidglass.lockmusic18
 Name: LockMusic18
-Version: 3.0.3
+Version: 3.0.8
 Architecture: iphoneos-arm
 Description: Lock screen, Notification Center and Control Center for iOS 6
  Adds a customizable clock, battery and weather widgets, a Now Playing card
@@ -16,6 +16,10 @@ Description: Lock screen, Notification Center and Control Center for iOS 6
  Swipe down from the top right for Control Center. Includes a large music
  card, round network toggles, vertical brightness and volume sliders,
  rotation lock, Do Not Disturb, flashlight, Alarm, Respring and Power Off.
+ Drag the vertical sliders to adjust brightness and volume. The volume slider
+ shows changes directly without presenting the system volume HUD.
+ Touch and hold Respring or Power Off to open the confirmation.
+ The Control Center backdrop blurs the screen that was visible when it opened.
 Maintainer: SolidGlass26
 Author: SolidGlass26
 Section: Tweaks
