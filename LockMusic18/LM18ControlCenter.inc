@@ -447,6 +447,8 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 @property (nonatomic, strong) UIButton *playPause;
 @property (nonatomic, strong) UIButton *next;
 @property (nonatomic, strong) NSTimer *refreshTimer;
+@property (nonatomic, strong) UIAlertView *powerAlert;
+@property (nonatomic, assign) NSInteger powerConfirmButtonIndex;
 @property (nonatomic, copy) NSString *trackKey;
 @property (nonatomic, assign) double trackDuration;
 @property (nonatomic, assign) LM18ControlCenterPresentation presentation;
@@ -893,7 +895,7 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 
 - (void)confirmPowerAction:(LM18Control)control {
     if (control != LM18ControlRespring && control != LM18ControlPower) return;
-    if (self.presentation != LM18ControlCenterOpen || !LM18CanShowNotificationCenter()) return;
+    if (self.presentation != LM18ControlCenterOpen || self.powerAlert.visible || !LM18CanShowNotificationCenter()) return;
     SpringBoard *springBoard = (SpringBoard *)[UIApplication sharedApplication];
     SEL action = control == LM18ControlRespring ? @selector(relaunchSpringBoard) : @selector(powerDown);
     if (![springBoard respondsToSelector:action]) return;
@@ -907,14 +909,19 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     alert.title = title;
     alert.message = message;
     alert.delegate = self;
-    alert.cancelButtonIndex = [alert addButtonWithTitle:LM18ControlText(@"H\u1ee7y", @"Cancel")];
-    [alert addButtonWithTitle:title];
+    NSInteger cancelIndex = [alert addButtonWithTitle:LM18ControlText(@"H\u1ee7y", @"Cancel")];
+    self.powerConfirmButtonIndex = [alert addButtonWithTitle:title];
+    alert.cancelButtonIndex = cancelIndex;
     alert.tag = control;
+    self.powerAlert = alert;
     [alert show];
 }
 
-- (void)alertView:(UIAlertView *)alertView clickedButtonAtIndex:(NSInteger)buttonIndex {
-    if (buttonIndex < 0 || buttonIndex != alertView.firstOtherButtonIndex || !LM18CanShowNotificationCenter()) return;
+- (void)alertView:(UIAlertView *)alertView didDismissWithButtonIndex:(NSInteger)buttonIndex {
+    if (alertView != self.powerAlert) return;
+    NSInteger confirmIndex = self.powerConfirmButtonIndex;
+    self.powerAlert = nil;
+    if (buttonIndex < 0 || buttonIndex != confirmIndex || !LM18IsSpringBoardUnlocked()) return;
     SpringBoard *springBoard = (SpringBoard *)[UIApplication sharedApplication];
     if (alertView.tag == LM18ControlRespring && [springBoard respondsToSelector:@selector(relaunchSpringBoard)]) {
         [springBoard relaunchSpringBoard];

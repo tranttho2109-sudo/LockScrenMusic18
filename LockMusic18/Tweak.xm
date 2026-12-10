@@ -2862,12 +2862,15 @@ static SBBulletinListController *LM18SystemBulletinList(void) {
     return list;
 }
 
-static BOOL LM18CanShowNotificationCenter(void) {
+static BOOL LM18IsSpringBoardUnlocked(void) {
     Class cls = NSClassFromString(@"SBAwayController");
     if (![cls respondsToSelector:@selector(sharedAwayControllerIfExists)]) return NO;
     SBAwayController *away = [cls sharedAwayControllerIfExists];
-    if (away && (![away respondsToSelector:@selector(isLocked)] || [away isLocked])) return NO;
+    return !away || ([away respondsToSelector:@selector(isLocked)] && ![away isLocked]);
+}
 
+static BOOL LM18CanShowNotificationCenter(void) {
+    if (!LM18IsSpringBoardUnlocked()) return NO;
     SpringBoard *sb = (SpringBoard *)[UIApplication sharedApplication];
     UIInterfaceOrientation orientation = [sb respondsToSelector:@selector(activeInterfaceOrientation)]
         ? [sb activeInterfaceOrientation] : sb.statusBarOrientation;
