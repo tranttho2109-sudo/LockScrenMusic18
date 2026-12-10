@@ -1,6 +1,6 @@
 Package: com.solidglass.lockmusic18
 Name: LockMusic18
-Version: 2.9.2
+Version: 2.9.3
 Architecture: iphoneos-arm
 Description: Modern lock screen and Notification Center for iOS 6
  Adds a customizable clock, battery and weather widgets, a Now Playing card
@@ -9,8 +9,9 @@ Description: Modern lock screen and Notification Center for iOS 6
  .
  While unlocked in portrait, swipe down from the top left or center for a
  Notification Center with the lock screen layout, Now Playing card and native
- status bar. Swipe up from the bottom to close it. Swipe down from the top
- right for the stock iOS 6 Notification Center.
+ status indicators. The panel follows your finger when opening or when
+ swiping up from the bottom to close it. Swipe down from the top right for
+ the stock iOS 6 Notification Center.
 Maintainer: SolidGlass26
 Author: SolidGlass26
 Section: Tweaks

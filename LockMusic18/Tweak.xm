@@ -137,6 +137,9 @@
 - (BOOL)_needsAccessoryImage;
 @end
 
+@interface UIStatusBarTimeItemView : UIStatusBarItemView
+@end
+
 @interface SBAwayBulletinListController : NSObject
 - (id)unlockActionContext;
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
@@ -2735,6 +2738,8 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, strong) UILabel *notificationCenterTitle;
 @property (nonatomic, strong) UILabel *notificationCenterEmptyLabel;
 @property (nonatomic, strong) UIButton *notificationCenterClearButton;
+@property (nonatomic, strong) UIPanGestureRecognizer *notificationCenterDismissPan;
+@property (nonatomic, assign) BOOL notificationCenterOpening;
 @property (nonatomic, assign) BOOL notificationCenterClosing;
 @property (nonatomic, strong) LM18ClockHeaderView *clockHeaderView;
 @property (nonatomic, strong) LM18WidgetsRowView *widgetsRowView;
@@ -2798,7 +2803,8 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)syncClockAndWidgetsNow;
 - (void)clearAllNotifications;
 - (void)setNotifScrollPerformanceMode:(BOOL)active;
-- (void)showNotificationCenter;
+- (void)trackNotificationCenterRevealAtDistance:(CGFloat)distance;
+- (void)finishNotificationCenterRevealAtDistance:(CGFloat)distance velocity:(CGFloat)velocity;
 - (void)closeNotificationCenterAnimated:(BOOL)animated;
 - (void)reloadNotificationCenter;
 - (CGRect)targetCardFrameForBounds:(CGRect)bounds hasNotifs:(BOOL)hasNotifs expanded:(BOOL)expanded;
@@ -2866,6 +2872,25 @@ static CGFloat LM18NotificationTopY(CGRect bounds, BOOL hasCard) {
 }
 
 static UIImage *LM18ClearXIconImage(void);
+
+typedef NS_ENUM(NSUInteger, LM18NotificationSwipeRoute) {
+    LM18NotificationSwipeStock,
+    LM18NotificationSwipeReveal,
+    LM18NotificationSwipeIgnore
+};
+
+static LM18NotificationSwipeRoute gLM18NotificationSwipeRoute = LM18NotificationSwipeStock;
+static CGFloat gLM18NotificationCenterStartY = 0.0f;
+
+static BOOL LM18ShouldFinishNotificationCenterSwipe(CGFloat distance, CGFloat velocity, CGFloat height) {
+    if (height <= 0.0f || distance <= 0.0f || velocity <= -400.0f) return NO;
+    return distance >= height * 0.18f || (distance >= 18.0f && velocity >= 450.0f);
+}
+
+static NSTimeInterval LM18NotificationCenterSettleDuration(CGFloat distance, CGFloat height) {
+    CGFloat fraction = MIN(1.0f, fabsf(distance) / MAX(1.0f, height));
+    return 0.24 + 0.28 * fraction;
+}
 
 static UIStatusBar *LM18MakeNotificationCenterStatusBar(CGFloat width) {
     Class cls = NSClassFromString(@"UIStatusBar");
@@ -3645,7 +3670,7 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     [self.notificationCenterTable reloadData];
 }
 
-- (void)showNotificationCenter {
+- (void)beginNotificationCenterReveal {
     if (self.notificationCenterWindow || !LM18CanShowNotificationCenter()) return;
     LM18BootstrapUnreadFromNotificationCenter();
 
@@ -3657,10 +3682,13 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     UIWindow *window = [[LM18NotificationCenterWindow alloc] initWithFrame:bounds];
     // Switcher6 places its home bar and switcher at levels 1050 and 1060.
     window.windowLevel = UIWindowLevelStatusBar + 70.0f;
+    window.opaque = NO;
+    window.backgroundColor = [UIColor clearColor];
     window.clipsToBounds = YES;
     UIView *panel = [[UIView alloc] initWithFrame:window.bounds];
     panel.opaque = YES;
     panel.backgroundColor = [UIColor colorWithRed:0.08f green:0.09f blue:0.13f alpha:1.0f];
+    panel.userInteractionEnabled = NO;
     [window addSubview:panel];
 
     UIImage *image = LM18LockWallpaperImage();
@@ -3712,10 +3740,11 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     bar.layer.cornerRadius = 2.0f;
     bar.userInteractionEnabled = NO;
     [close addSubview:bar];
-    UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self
-                                                                               action:@selector(onNotificationCenterClose)];
-    swipe.direction = UISwipeGestureRecognizerDirectionUp;
-    [close addGestureRecognizer:swipe];
+    UIPanGestureRecognizer *dismissPan = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                                               action:@selector(onNotificationCenterDismissPan:)];
+    dismissPan.maximumNumberOfTouches = 1;
+    dismissPan.delegate = self;
+    [close addGestureRecognizer:dismissPan];
     [panel addSubview:close];
 
     UIStatusBar *statusBar = LM18MakeNotificationCenterStatusBar(width);
@@ -3729,25 +3758,83 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     self.notificationCenterTitle = title;
     self.notificationCenterEmptyLabel = empty;
     self.notificationCenterClearButton = clear;
+    self.notificationCenterDismissPan = dismissPan;
+    self.notificationCenterOpening = YES;
     [self refreshNowPlayingAnimated:NO];
     [self reloadNotificationCenter];
-    self.notificationCenterTimer = [NSTimer timerWithTimeInterval:1.0 target:self
-                                                         selector:@selector(onNotificationCenterTick:)
-                                                         userInfo:nil repeats:YES];
-    [[NSRunLoop mainRunLoop] addTimer:self.notificationCenterTimer forMode:NSRunLoopCommonModes];
 
     panel.transform = CGAffineTransformMakeTranslation(0.0f, -height);
     window.hidden = NO;
     if ([statusBar respondsToSelector:@selector(forceUpdateData:)]) [statusBar forceUpdateData:YES];
-    LM18FluidAnimate(0.28, ^{
+}
+
+- (void)setNotificationCenterOffset:(CGFloat)offset {
+    CGFloat height = self.notificationCenterWindow.bounds.size.height;
+    UIView *panel = self.notificationCenterTable.superview;
+    panel.transform = CGAffineTransformMakeTranslation(0.0f, MAX(-height, MIN(0.0f, offset)));
+}
+
+- (void)trackNotificationCenterRevealAtDistance:(CGFloat)distance {
+    if (!self.notificationCenterWindow && distance > 0.0f) [self beginNotificationCenterReveal];
+    if (!self.notificationCenterOpening || self.notificationCenterClosing) return;
+
+    CGFloat height = self.notificationCenterWindow.bounds.size.height;
+    [self setNotificationCenterOffset:distance - height];
+}
+
+- (void)settleNotificationCenterOpen {
+    UIWindow *window = self.notificationCenterWindow;
+    if (!window || self.notificationCenterClosing) return;
+    self.notificationCenterOpening = NO;
+
+    UIView *panel = self.notificationCenterTable.superview;
+    panel.userInteractionEnabled = NO;
+    void (^complete)(BOOL) = ^(BOOL finished) {
+        if (self.notificationCenterWindow != window || self.notificationCenterClosing) return;
+        panel.userInteractionEnabled = YES;
+        [self.notificationCenterCard.waveformView setAnimating:self.notificationCenterCard.isPlaying];
+        if (!self.notificationCenterTimer) {
+            self.notificationCenterTimer = [NSTimer timerWithTimeInterval:1.0 target:self
+                                                                 selector:@selector(onNotificationCenterTick:)
+                                                                 userInfo:nil repeats:YES];
+            [[NSRunLoop mainRunLoop] addTimer:self.notificationCenterTimer forMode:NSRunLoopCommonModes];
+        }
+    };
+    CGFloat distance = fabsf(panel.transform.ty);
+    if (distance <= 0.5f) {
         panel.transform = CGAffineTransformIdentity;
-    }, nil);
+        complete(YES);
+        return;
+    }
+    NSTimeInterval duration = LM18NotificationCenterSettleDuration(distance, window.bounds.size.height);
+    LM18SmoothAnimate(duration, ^{
+        panel.transform = CGAffineTransformIdentity;
+    }, complete);
+}
+
+- (void)finishNotificationCenterRevealAtDistance:(CGFloat)distance velocity:(CGFloat)velocity {
+    if (self.notificationCenterWindow && !self.notificationCenterOpening) return;
+    CGFloat height = [UIScreen mainScreen].bounds.size.height;
+    BOOL shouldOpen = LM18ShouldFinishNotificationCenterSwipe(distance, velocity, height)
+        && LM18CanShowNotificationCenter();
+    if (!shouldOpen && !self.notificationCenterOpening) return;
+
+    [self trackNotificationCenterRevealAtDistance:distance];
+    if (shouldOpen) {
+        [self settleNotificationCenterOpen];
+    } else {
+        [self closeNotificationCenterAnimated:YES];
+    }
 }
 
 - (void)closeNotificationCenterAnimated:(BOOL)animated {
     UIWindow *window = self.notificationCenterWindow;
     if (!window || (animated && self.notificationCenterClosing)) return;
+    if (gLM18NotificationSwipeRoute == LM18NotificationSwipeReveal) {
+        gLM18NotificationSwipeRoute = LM18NotificationSwipeIgnore;
+    }
     self.notificationCenterClosing = YES;
+    self.notificationCenterOpening = NO;
     UIView *panel = self.notificationCenterTable.superview;
     panel.userInteractionEnabled = NO;
     [self.notificationCenterTimer invalidate];
@@ -3755,9 +3842,11 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     [self.notificationCenterCard.waveformView setAnimating:NO];
     [self.notificationCenterCard hideVolumeBarAnimated:NO];
 
-    if (animated) {
-        LM18SmoothAnimate(0.22, ^{
-            panel.transform = CGAffineTransformMakeTranslation(0.0f, -window.bounds.size.height);
+    CGFloat height = window.bounds.size.height;
+    if (animated && height + panel.transform.ty > 0.5f) {
+        NSTimeInterval duration = LM18NotificationCenterSettleDuration(height + panel.transform.ty, height);
+        LM18SmoothAnimate(duration, ^{
+            panel.transform = CGAffineTransformMakeTranslation(0.0f, -height);
         }, ^(BOOL finished) {
             if (self.notificationCenterWindow == window) [self closeNotificationCenterAnimated:NO];
         });
@@ -3775,16 +3864,51 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     self.notificationCenterTitle = nil;
     self.notificationCenterEmptyLabel = nil;
     self.notificationCenterClearButton = nil;
+    self.notificationCenterDismissPan = nil;
     self.notificationCenterClosing = NO;
 }
 
 - (void)onNotificationCenterTick:(NSTimer *)timer {
+    UIGestureRecognizerState state = self.notificationCenterDismissPan.state;
+    if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) return;
     [self.notificationCenterClock updateClockAndDate];
     if (self.notificationCenterCard && !self.notificationCenterCard.hidden) [self refreshNowPlayingAnimated:NO];
 }
 
 - (void)onNotificationCenterClose {
     [self closeNotificationCenterAnimated:YES];
+}
+
+- (void)onNotificationCenterDismissPan:(UIPanGestureRecognizer *)pan {
+    UIWindow *window = self.notificationCenterWindow;
+    if (!window || self.notificationCenterOpening || self.notificationCenterClosing) return;
+
+    CGFloat offset = [pan translationInView:window].y;
+    switch (pan.state) {
+        case UIGestureRecognizerStateBegan:
+            [self.notificationCenterCard.waveformView setAnimating:NO];
+            [self setNotificationCenterOffset:offset];
+            break;
+        case UIGestureRecognizerStateChanged:
+            [self setNotificationCenterOffset:offset];
+            break;
+        case UIGestureRecognizerStateEnded: {
+            [self setNotificationCenterOffset:offset];
+            CGFloat velocity = -[pan velocityInView:window].y;
+            if (LM18ShouldFinishNotificationCenterSwipe(-offset, velocity, window.bounds.size.height)) {
+                [self closeNotificationCenterAnimated:YES];
+            } else {
+                [self settleNotificationCenterOpen];
+            }
+            break;
+        }
+        case UIGestureRecognizerStateCancelled:
+        case UIGestureRecognizerStateFailed:
+            [self settleNotificationCenterOpen];
+            break;
+        default:
+            break;
+    }
 }
 
 - (void)onNotificationCenterClearTapped {
@@ -4250,6 +4374,10 @@ static UIImage *LM18ClearXIconImage(void) {
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer == self.notificationCenterDismissPan) {
+        CGPoint velocity = [self.notificationCenterDismissPan velocityInView:self.notificationCenterWindow];
+        return velocity.y < 0.0f && -velocity.y >= fabsf(velocity.x);
+    }
     if (gestureRecognizer != self.unlockPan) return YES;
     CGPoint vel = [self.unlockPan velocityInView:self.awayView];
     return (vel.y < -15.0f && fabsf((float)vel.y) >= fabsf((float)vel.x) * 0.8f);
@@ -4607,7 +4735,10 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
         self.notificationCenterTrackKey = trackKey;
         [card updateTitle:title artist:artist artwork:LM18NowPlayingArtwork(item, artworkData)];
     }
-    [card updateIsPlaying:playing waveformAllowed:YES];
+    UIGestureRecognizerState dismissState = self.notificationCenterDismissPan.state;
+    BOOL trackingDismiss = dismissState == UIGestureRecognizerStateBegan || dismissState == UIGestureRecognizerStateChanged;
+    BOOL waveformAllowed = self.notificationCenterTable.superview.userInteractionEnabled && !trackingDismiss;
+    [card updateIsPlaying:playing waveformAllowed:waveformAllowed];
     [card updateElapsed:elapsed duration:duration];
     if (card.hidden) {
         card.hidden = NO;
@@ -5618,6 +5749,20 @@ static BOOL gLM18StatusBarLastChg = NO;
 
 %end
 
+%hook UIStatusBarTimeItemView
+
+- (void)didMoveToWindow {
+    %orig;
+    if ([self.window isKindOfClass:[LM18NotificationCenterWindow class]]) self.hidden = YES;
+}
+
+- (void)setHidden:(BOOL)hidden {
+    BOOL inNotificationCenter = [self.window isKindOfClass:[LM18NotificationCenterWindow class]];
+    %orig(hidden || inNotificationCenter);
+}
+
+%end
+
 %hook SBAwayDateView
 
 - (void)didMoveToSuperview {
@@ -5721,19 +5866,31 @@ static void LM18RunOnMainSyncOrAsync(void (^block)(void)) {
     }
 }
 
-static BOOL gLM18NotificationCenterSwipe = NO;
-static CGFloat gLM18NotificationCenterStartY = 0.0f;
+static BOOL LM18CancelNotificationCenterSwipe(void) {
+    LM18NotificationSwipeRoute route = gLM18NotificationSwipeRoute;
+    gLM18NotificationSwipeRoute = LM18NotificationSwipeStock;
+    if (route == LM18NotificationSwipeReveal) {
+        LM18LockController *controller = [LM18LockController sharedController];
+        if (controller.notificationCenterOpening) [controller closeNotificationCenterAnimated:YES];
+    }
+    return route != LM18NotificationSwipeStock;
+}
 
 %hook SBUIController
 
 - (void)_showNotificationsGestureBeganWithLocation:(CGPoint)location {
-    gLM18NotificationCenterSwipe = NO;
+    gLM18NotificationSwipeRoute = LM18NotificationSwipeStock;
     LM18LockController *controller = [LM18LockController sharedController];
-    [controller closeNotificationCenterAnimated:NO];
 
     CGFloat width = [UIScreen mainScreen].bounds.size.width;
     if (location.x < 0.0f || location.x >= width * (2.0f / 3.0f) || !LM18CanShowNotificationCenter()) {
+        [controller closeNotificationCenterAnimated:NO];
         %orig;
+        return;
+    }
+
+    if (controller.notificationCenterWindow) {
+        gLM18NotificationSwipeRoute = LM18NotificationSwipeIgnore;
         return;
     }
 
@@ -5753,40 +5910,42 @@ static CGFloat gLM18NotificationCenterStartY = 0.0f;
     }
     if (hasTab) [self _hideNotificationCenterTabControl];
 
-    gLM18NotificationCenterSwipe = YES;
+    gLM18NotificationSwipeRoute = LM18NotificationSwipeReveal;
     gLM18NotificationCenterStartY = location.y;
 }
 
 - (void)_showNotificationsGestureChangedWithLocation:(CGPoint)location velocity:(CGPoint)velocity {
-    if (!gLM18NotificationCenterSwipe) %orig;
+    if (gLM18NotificationSwipeRoute == LM18NotificationSwipeStock) {
+        %orig;
+    } else if (gLM18NotificationSwipeRoute == LM18NotificationSwipeReveal) {
+        CGFloat distance = location.y - gLM18NotificationCenterStartY;
+        [[LM18LockController sharedController] trackNotificationCenterRevealAtDistance:distance];
+    }
 }
 
 - (void)_showNotificationsGestureEndedWithLocation:(CGPoint)location velocity:(CGPoint)velocity {
-    if (!gLM18NotificationCenterSwipe) {
+    LM18NotificationSwipeRoute route = gLM18NotificationSwipeRoute;
+    gLM18NotificationSwipeRoute = LM18NotificationSwipeStock;
+    if (route == LM18NotificationSwipeStock) {
         %orig;
-        return;
-    }
-    gLM18NotificationCenterSwipe = NO;
-    CGFloat distance = location.y - gLM18NotificationCenterStartY;
-    if (distance >= 60.0f || (distance >= 16.0f && velocity.y >= 520.0f)) {
-        [[LM18LockController sharedController] showNotificationCenter];
+    } else if (route == LM18NotificationSwipeReveal) {
+        CGFloat distance = location.y - gLM18NotificationCenterStartY;
+        [[LM18LockController sharedController] finishNotificationCenterRevealAtDistance:distance velocity:velocity.y];
     }
 }
 
 - (void)_showNotificationsGestureCancelled {
-    if (!gLM18NotificationCenterSwipe) %orig;
-    gLM18NotificationCenterSwipe = NO;
+    if (!LM18CancelNotificationCenterSwipe()) %orig;
 }
 
 - (void)_showNotificationsGestureFailed {
-    if (!gLM18NotificationCenterSwipe) %orig;
-    gLM18NotificationCenterSwipe = NO;
+    if (!LM18CancelNotificationCenterSwipe()) %orig;
 }
 
 - (BOOL)clickedMenuButton {
     LM18LockController *controller = [LM18LockController sharedController];
     if (controller.notificationCenterWindow) {
-        [controller closeNotificationCenterAnimated:NO];
+        [controller closeNotificationCenterAnimated:YES];
         return YES;
     }
     return %orig;
