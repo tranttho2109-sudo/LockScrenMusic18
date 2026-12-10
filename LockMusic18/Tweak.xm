@@ -116,6 +116,12 @@
 @interface SBAwayBulletinListView : UIView
 @end
 
+@interface UIStatusBar : UIView
+- (id)initWithFrame:(CGRect)frame showForegroundView:(BOOL)showForegroundView;
+- (void)requestStyle:(UIStatusBarStyle)style animated:(BOOL)animated;
+- (void)forceUpdateData:(BOOL)force;
+@end
+
 @interface UIStatusBarBackgroundView : UIView
 @end
 
@@ -2451,6 +2457,19 @@ static NSString *LM18LoadCustomClockFontName(void) {
 }
 @end
 
+@interface LM18NotificationCenterWindow : UIWindow
+@end
+
+@implementation LM18NotificationCenterWindow
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (hit || self.hidden || !self.userInteractionEnabled) return hit;
+    return CGRectContainsPoint(self.bounds, point) ? self : nil;
+}
+
+@end
+
 // ============================================================================
 // Full iOS 18 Lock Screen Coordinator (Singleton in SpringBoard)
 // ============================================================================
@@ -2847,6 +2866,21 @@ static CGFloat LM18NotificationTopY(CGRect bounds, BOOL hasCard) {
 }
 
 static UIImage *LM18ClearXIconImage(void);
+
+static UIStatusBar *LM18MakeNotificationCenterStatusBar(CGFloat width) {
+    Class cls = NSClassFromString(@"UIStatusBar");
+    if (![cls instancesRespondToSelector:@selector(initWithFrame:showForegroundView:)]) return nil;
+
+    CGRect frame = CGRectMake(0.0f, 0.0f, width, 20.0f);
+    UIStatusBar *statusBar = [[cls alloc] initWithFrame:frame showForegroundView:YES];
+    statusBar.userInteractionEnabled = NO;
+    statusBar.backgroundColor = [UIColor clearColor];
+    if ([statusBar respondsToSelector:@selector(requestStyle:animated:)]) {
+        [statusBar requestStyle:UIStatusBarStyleBlackTranslucent animated:NO];
+    }
+    statusBar.frame = frame;
+    return statusBar;
+}
 
 static NSString *LM18BulletinKey(id b) {
     if (!b) return nil;
@@ -3620,8 +3654,9 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     CGFloat height = bounds.size.height;
     BOOL vietnamese = LM18IsVietnamese();
 
-    UIWindow *window = [[UIWindow alloc] initWithFrame:bounds];
-    window.windowLevel = UIWindowLevelStatusBar + 1.0f;
+    UIWindow *window = [[LM18NotificationCenterWindow alloc] initWithFrame:bounds];
+    // Switcher6 places its home bar and switcher at levels 1050 and 1060.
+    window.windowLevel = UIWindowLevelStatusBar + 70.0f;
     window.clipsToBounds = YES;
     UIView *panel = [[UIView alloc] initWithFrame:window.bounds];
     panel.opaque = YES;
@@ -3683,6 +3718,9 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     [close addGestureRecognizer:swipe];
     [panel addSubview:close];
 
+    UIStatusBar *statusBar = LM18MakeNotificationCenterStatusBar(width);
+    if (statusBar) [panel addSubview:statusBar];
+
     self.notificationCenterWindow = window;
     self.notificationCenterTable = table;
     self.notificationCenterWallpaper = image;
@@ -3700,6 +3738,7 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
 
     panel.transform = CGAffineTransformMakeTranslation(0.0f, -height);
     window.hidden = NO;
+    if ([statusBar respondsToSelector:@selector(forceUpdateData:)]) [statusBar forceUpdateData:YES];
     LM18FluidAnimate(0.28, ^{
         panel.transform = CGAffineTransformIdentity;
     }, nil);
@@ -3709,14 +3748,14 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     UIWindow *window = self.notificationCenterWindow;
     if (!window || (animated && self.notificationCenterClosing)) return;
     self.notificationCenterClosing = YES;
-    window.userInteractionEnabled = NO;
+    UIView *panel = self.notificationCenterTable.superview;
+    panel.userInteractionEnabled = NO;
     [self.notificationCenterTimer invalidate];
     self.notificationCenterTimer = nil;
     [self.notificationCenterCard.waveformView setAnimating:NO];
     [self.notificationCenterCard hideVolumeBarAnimated:NO];
 
     if (animated) {
-        UIView *panel = self.notificationCenterTable.superview;
         LM18SmoothAnimate(0.22, ^{
             panel.transform = CGAffineTransformMakeTranslation(0.0f, -window.bounds.size.height);
         }, ^(BOOL finished) {
