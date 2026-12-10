@@ -902,14 +902,19 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     NSString *message = control == LM18ControlRespring
         ? LM18ControlText(@"N\u1ea1p l\u1ea1i SpringBoard?", @"Reload SpringBoard?")
         : LM18ControlText(@"T\u1eaft ngu\u1ed3n iPhone?", @"Power off the iPhone?");
-    UIAlertView *alert = [[UIAlertView alloc] initWithTitle:title message:message delegate:self
-                                       cancelButtonTitle:LM18ControlText(@"H\u1ee7y", @"Cancel") otherButtonTitles:title, nil];
+    // Set the buttons individually so variadic alert hooks cannot alter the confirmation's arguments.
+    UIAlertView *alert = [[UIAlertView alloc] init];
+    alert.title = title;
+    alert.message = message;
+    alert.delegate = self;
+    alert.cancelButtonIndex = [alert addButtonWithTitle:LM18ControlText(@"H\u1ee7y", @"Cancel")];
+    [alert addButtonWithTitle:title];
     alert.tag = control;
     [alert show];
 }
 
 - (void)alertView:(UIAlertView *)alertView clickedButtonAtIndex:(NSInteger)buttonIndex {
-    if (buttonIndex == alertView.cancelButtonIndex || !LM18CanShowNotificationCenter()) return;
+    if (buttonIndex < 0 || buttonIndex != alertView.firstOtherButtonIndex || !LM18CanShowNotificationCenter()) return;
     SpringBoard *springBoard = (SpringBoard *)[UIApplication sharedApplication];
     if (alertView.tag == LM18ControlRespring && [springBoard respondsToSelector:@selector(relaunchSpringBoard)]) {
         [springBoard relaunchSpringBoard];
