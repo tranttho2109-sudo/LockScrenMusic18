@@ -1,5 +1,5 @@
 // LockMusic18 v2.0.1 - High-Performance Full iOS 18 Lock Screen for iOS 6
-// Target: iOS 6.0+ (armv7 / iPhone 4S & 5) | SpringBoard only | ARC | Zero Obj-C literals
+// Target: iOS 6.0+ (armv7 / iPhone 4S & 5) | ARC | SpringBoard with a Clock alarm shortcut bridge
 // Fixes in v2.0.1:
 // - Completely hides stock iOS 6 SBAwayDateView dark box & duplicate clock
 // - 60fps SGX543 optimization (zero layer shadowRadius on text, lazy wallpaper blur only when music plays,
@@ -18,6 +18,8 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <math.h>
+#import <notify.h>
+#import <time.h>
 
 // ============================================================================
 // Private SpringBoard, Weather.framework & MediaRemote Declarations
@@ -2730,8 +2732,18 @@ static NSString *LM18LoadCustomClockFontName(void) {
 // ============================================================================
 // Full iOS 18 Lock Screen Coordinator (Singleton in SpringBoard)
 // ============================================================================
-@interface LM18LockController : NSObject <LM18NowPlayingCardDelegate, UIGestureRecognizerDelegate, UITableViewDataSource, UITableViewDelegate, LM18NotifCardCellDelegate>
+@class LM18ControlCenter;
+
+@protocol LM18ControlCenterDelegate <LM18NowPlayingCardDelegate>
+- (void)refreshNowPlayingAnimated:(BOOL)animated;
+- (void)seekToFraction:(float)fraction duration:(double)duration;
+- (void)setTorchEnabled:(BOOL)enabled;
+- (void)openClockAlarm;
+@end
+
+@interface LM18LockController : NSObject <LM18ControlCenterDelegate, UIGestureRecognizerDelegate, UITableViewDataSource, UITableViewDelegate, LM18NotifCardCellDelegate>
 @property (nonatomic, weak) SBAwayView *awayView;
+@property (nonatomic, strong) LM18ControlCenter *controlCenter;
 // Single lightweight container for 60fps swipe-up curtain animation
 @property (nonatomic, strong) LM18PassThroughContainer *lockContainer;
 @property (nonatomic, strong) UITableView *notifTableView;
@@ -2891,6 +2903,7 @@ static UIImage *LM18ClearXIconImage(void);
 typedef NS_ENUM(NSUInteger, LM18NotificationSwipeRoute) {
     LM18NotificationSwipeStock,
     LM18NotificationSwipeReveal,
+    LM18NotificationSwipeControlCenter,
     LM18NotificationSwipeIgnore
 };
 
@@ -2922,6 +2935,8 @@ static UIStatusBar *LM18MakeNotificationCenterStatusBar(CGFloat width) {
     statusBar.frame = frame;
     return statusBar;
 }
+
+#import "LM18ControlCenter.inc"
 
 static NSString *LM18BulletinKey(id b) {
     if (!b) return nil;
@@ -3266,8 +3281,11 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     self = [super init];
     if (self) {
         self.isScreenAwake = YES;
+        self.controlCenter = [[LM18ControlCenter alloc] init];
+        self.controlCenter.delegate = self;
         [self registerObserversIfNeeded];
         [self scheduleNotificationCenterPreparation];
+        [self.controlCenter schedulePreparation];
     }
     return self;
 }
@@ -3726,6 +3744,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(prepareNotificationCenterCells:) object:nil];
     self.preparedNotificationCenterCells = nil;
     [gLM18AppIconCache removeAllObjects];
+    [self.controlCenter discardPreparedInterface];
 }
 
 static UILabel *LM18MakeNotificationTitleLabel(void) {
@@ -4887,9 +4906,13 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
 
 - (void)refreshNowPlayingAnimated:(BOOL)animated {
     BOOL showingCenter = self.notificationCenterWindow != nil;
+    BOOL showingControls = [self.controlCenter isVisible];
+    BOOL refreshControls = [self.controlCenter acceptsMediaUpdates]
+        && (showingControls || (!showingCenter && LM18CanShowNotificationCenter()));
+    if (showingControls && !refreshControls) return;
     if (showingCenter) {
         if (self.notificationCenterClosing || [self notificationCenterIsMoving]) return;
-    } else if (!self.awayView || !self.cardView || [self isUnlockSuppressed]) {
+    } else if (!refreshControls && (!self.awayView || !self.cardView || [self isUnlockSuppressed])) {
         return;
     }
 
@@ -4959,7 +4982,7 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     }
 
     if (title.length > 0) hasTrack = YES;
-    BOOL shouldShow = hasTrack || isPlaying || (!showingCenter && self.forceShowCard);
+    BOOL shouldShow = hasTrack || isPlaying || (!showingCenter && !refreshControls && self.forceShowCard);
     NSData *artworkData = nil;
     NSString *trackKey = nil;
     if (shouldShow) {
@@ -4967,6 +4990,14 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
         if ([artworkObject isKindOfClass:[NSData class]]) artworkData = (NSData *)artworkObject;
         trackKey = [NSString stringWithFormat:@"%@|%@|%lu", title ? title : @"", artist ? artist : @"",
                     (unsigned long)artworkData.length];
+    }
+
+    if (refreshControls) {
+        [self.controlCenter updateMusicWithTitle:title artist:artist trackKey:trackKey playing:isPlaying
+                                        elapsed:elapsed duration:duration loadArtwork:^UIImage *{
+            return LM18NowPlayingArtwork(ipodItem, artworkData);
+        }];
+        return;
     }
 
     if (showingCenter) {
@@ -5345,6 +5376,11 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     });
 }
 
+- (void)openClockAlarm {
+    LM18PostAlarmRequest();
+    [self launchBundleIdentifier:@"com.apple.mobiletimer"];
+}
+
 - (void)notifCardCellDidTap:(LM18NotifCardCell *)cell {
     if (!cell || !gLM18UnreadNotifs) return;
     NSIndexPath *ip = [self.notificationCenterTable indexPathForCell:cell];
@@ -5493,6 +5529,7 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
 
 - (void)handleScreenDim {
     [self closeNotificationCenterAnimated:NO];
+    [self.controlCenter closeAnimated:NO];
     self.isScreenAwake = NO;
     [self stopClockTimer];
     [self updateProgressTimerRunning:NO];
@@ -5575,6 +5612,7 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
         gLM18OpeningNotification = NO;
     }
     [self scheduleNotificationCenterPreparation];
+    [self.controlCenter schedulePreparation];
 }
 
 - (void)handleDoubleTapHomeOnLockScreen {
@@ -5644,7 +5682,10 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
 }
 
 - (void)card:(LM18NowPlayingCardView *)card didSeekToFraction:(float)fraction {
-    double dur = card.trackDuration;
+    [self seekToFraction:fraction duration:card.trackDuration];
+}
+
+- (void)seekToFraction:(float)fraction duration:(double)dur {
     if (dur <= 0.5) return;
     double target = MAX(0.0, MIN(dur - 0.25, (double)fraction * dur));
 
@@ -5820,6 +5861,8 @@ static UIImage *LM18StatusBarBatteryImage(int pct, BOOL charging) {
 
 static int gLM18StatusBarLastPct = -1;
 static BOOL gLM18StatusBarLastChg = NO;
+
+%group LM18SpringBoardHooks
 
 %hook UIStatusBarBackgroundView
 
@@ -6021,6 +6064,8 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
         } else {
             [controller scheduleNotificationCenterPreparation];
         }
+    } else if (route == LM18NotificationSwipeControlCenter) {
+        [[[LM18LockController sharedController] controlCenter] cancelReveal];
     }
     return route != LM18NotificationSwipeStock;
 }
@@ -6032,19 +6077,23 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     LM18LockController *controller = [LM18LockController sharedController];
 
     CGFloat width = [UIScreen mainScreen].bounds.size.width;
-    if (location.x < 0.0f || location.x >= width * (2.0f / 3.0f) || !LM18CanShowNotificationCenter()) {
+    if (location.x < 0.0f || !LM18CanShowNotificationCenter()) {
         [controller closeNotificationCenterAnimated:NO];
+        [controller.controlCenter closeAnimated:NO];
         %orig;
         return;
     }
 
-    if (controller.notificationCenterWindow) {
+    BOOL wantsControls = location.x >= width * (2.0f / 3.0f);
+    BOOL controlsVisible = [controller.controlCenter isVisible];
+    if ((wantsControls && controlsVisible) || (!wantsControls && controller.notificationCenterWindow)) {
         gLM18NotificationSwipeRoute = LM18NotificationSwipeIgnore;
         return;
     }
 
-    SBBulletinListController *stock = LM18SystemBulletinList();
-    if (!stock || ![stock respondsToSelector:@selector(listViewIsActive)] || [stock listViewIsActive]) {
+    SBBulletinListController *stock = wantsControls ? gLM18NCController : LM18SystemBulletinList();
+    BOOL canCheckStock = [stock respondsToSelector:@selector(listViewIsActive)];
+    if ((!wantsControls && !canCheckStock) || (canCheckStock && [stock listViewIsActive])) {
         %orig;
         return;
     }
@@ -6059,7 +6108,13 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     }
     if (hasTab) [self _hideNotificationCenterTabControl];
 
-    gLM18NotificationSwipeRoute = LM18NotificationSwipeReveal;
+    if (wantsControls) {
+        [controller closeNotificationCenterAnimated:NO];
+        gLM18NotificationSwipeRoute = LM18NotificationSwipeControlCenter;
+    } else {
+        [controller.controlCenter closeAnimated:NO];
+        gLM18NotificationSwipeRoute = LM18NotificationSwipeReveal;
+    }
     gLM18NotificationCenterStartY = location.y;
 }
 
@@ -6069,6 +6124,9 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     } else if (gLM18NotificationSwipeRoute == LM18NotificationSwipeReveal) {
         CGFloat distance = location.y - gLM18NotificationCenterStartY;
         [[LM18LockController sharedController] trackNotificationCenterRevealAtDistance:distance];
+    } else if (gLM18NotificationSwipeRoute == LM18NotificationSwipeControlCenter) {
+        CGFloat distance = location.y - gLM18NotificationCenterStartY;
+        [[[LM18LockController sharedController] controlCenter] trackRevealAtDistance:distance];
     }
 }
 
@@ -6080,6 +6138,9 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     } else if (route == LM18NotificationSwipeReveal) {
         CGFloat distance = location.y - gLM18NotificationCenterStartY;
         [[LM18LockController sharedController] finishNotificationCenterRevealAtDistance:distance velocity:velocity.y];
+    } else if (route == LM18NotificationSwipeControlCenter) {
+        CGFloat distance = location.y - gLM18NotificationCenterStartY;
+        [[[LM18LockController sharedController] controlCenter] finishRevealAtDistance:distance velocity:velocity.y];
     }
 }
 
@@ -6093,6 +6154,10 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
 
 - (BOOL)clickedMenuButton {
     LM18LockController *controller = [LM18LockController sharedController];
+    if ([controller.controlCenter isVisible]) {
+        [controller.controlCenter closeAnimated:YES];
+        return YES;
+    }
     if (controller.notificationCenterWindow) {
         [controller closeNotificationCenterAnimated:YES];
         return YES;
@@ -6102,9 +6167,20 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
 
 - (void)activeInterfaceOrientationWillChangeToOrientation:(int)orientation {
     if (orientation != UIInterfaceOrientationPortrait) {
-        [[LM18LockController sharedController] closeNotificationCenterAnimated:NO];
+        LM18LockController *controller = [LM18LockController sharedController];
+        [controller closeNotificationCenterAnimated:NO];
+        [controller.controlCenter closeAnimated:NO];
     }
     %orig;
+}
+
+%end
+
+%hook SBWallpaperView
+
+- (void)_wallpaperChanged {
+    %orig;
+    if (self.window) [[[LM18LockController sharedController] controlCenter] invalidateBackdrop];
 }
 
 %end
@@ -7452,3 +7528,14 @@ static void P18NotifyDismissedIfStillLocked(void) {
 }
 
 %end
+
+%end
+
+%ctor {
+    NSString *bundleID = [[NSBundle mainBundle] bundleIdentifier];
+    if ([bundleID isEqualToString:@"com.apple.springboard"]) {
+        %init(LM18SpringBoardHooks);
+    } else if ([bundleID isEqualToString:@"com.apple.mobiletimer"]) {
+        LM18InstallClockAlarmShortcut();
+    }
+}
