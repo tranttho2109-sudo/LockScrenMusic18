@@ -175,6 +175,10 @@
 - (void)observer:(id)observer modifyBulletin:(id)bulletin;
 @end
 
+@interface SBBulletinBannerController : NSObject
+- (void)_queueBulletin:(id)bulletin;
+@end
+
 @interface UIImage (LM18AppIconPrivate)
 + (UIImage *)_applicationIconImageForBundleIdentifier:(NSString *)bundleIdentifier format:(int)format scale:(CGFloat)scale;
 @end
@@ -2881,6 +2885,7 @@ typedef NS_ENUM(NSUInteger, LM18NotificationSwipeRoute) {
 
 static LM18NotificationSwipeRoute gLM18NotificationSwipeRoute = LM18NotificationSwipeStock;
 static CGFloat gLM18NotificationCenterStartY = 0.0f;
+static BOOL gLM18NotificationCenterVisible = NO;
 
 static BOOL LM18ShouldFinishNotificationCenterSwipe(CGFloat distance, CGFloat velocity, CGFloat height) {
     if (height <= 0.0f || distance <= 0.0f || velocity <= -400.0f) return NO;
@@ -3764,6 +3769,7 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     [self reloadNotificationCenter];
 
     panel.transform = CGAffineTransformMakeTranslation(0.0f, -height);
+    __atomic_store_n(&gLM18NotificationCenterVisible, YES, __ATOMIC_RELAXED);
     window.hidden = NO;
     if ([statusBar respondsToSelector:@selector(forceUpdateData:)]) [statusBar forceUpdateData:YES];
 }
@@ -3854,6 +3860,7 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     }
 
     window.hidden = YES;
+    __atomic_store_n(&gLM18NotificationCenterVisible, NO, __ATOMIC_RELAXED);
     self.notificationCenterWindow = nil;
     self.notificationCenterTable = nil;
     self.notificationCenterWallpaper = nil;
@@ -6019,6 +6026,15 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
             [[LM18LockController sharedController] handleNotificationsDataChanged:NO];
         });
     }
+}
+
+%end
+
+%hook SBBulletinBannerController
+
+- (void)_queueBulletin:(id)bulletin {
+    if (__atomic_load_n(&gLM18NotificationCenterVisible, __ATOMIC_RELAXED)) return;
+    %orig;
 }
 
 %end
