@@ -45,6 +45,10 @@
 - (void)_hideNotificationCenterTabControl;
 @end
 
+@interface SBWallpaperView : UIImageView
+- (id)initWithOrientation:(int)orientation variant:(int)variant;
+@end
+
 @interface SpringBoard : UIApplication
 - (BOOL)launchApplicationWithIdentifier:(NSString *)identifier suspended:(BOOL)suspended;
 - (UIInterfaceOrientation)activeInterfaceOrientation;
@@ -2703,6 +2707,13 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, strong) UITableView *notifTableView;
 @property (nonatomic, strong) UIWindow *notificationCenterWindow;
 @property (nonatomic, strong) UITableView *notificationCenterTable;
+@property (nonatomic, strong) UIImage *notificationCenterWallpaper;
+@property (nonatomic, strong) LM18ClockHeaderView *notificationCenterClock;
+@property (nonatomic, strong) LM18WidgetsRowView *notificationCenterWidgets;
+@property (nonatomic, strong) LM18NowPlayingCardView *notificationCenterCard;
+@property (nonatomic, copy) NSString *notificationCenterTrackKey;
+@property (nonatomic, strong) NSTimer *notificationCenterTimer;
+@property (nonatomic, strong) UILabel *notificationCenterTitle;
 @property (nonatomic, strong) UILabel *notificationCenterEmptyLabel;
 @property (nonatomic, strong) UIButton *notificationCenterClearButton;
 @property (nonatomic, assign) BOOL notificationCenterClosing;
@@ -2771,6 +2782,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)showNotificationCenter;
 - (void)closeNotificationCenterAnimated:(BOOL)animated;
 - (void)reloadNotificationCenter;
+- (CGRect)targetCardFrameForBounds:(CGRect)bounds hasNotifs:(BOOL)hasNotifs expanded:(BOOL)expanded;
 @end
 
 static __weak SBAwayBulletinListController *gLM18BulletinListController = nil;
@@ -2805,6 +2817,36 @@ static BOOL LM18CanShowNotificationCenter(void) {
     if (orientation == 0) orientation = sb.statusBarOrientation;
     return orientation == UIInterfaceOrientationPortrait;
 }
+
+static UIImage *LM18LockWallpaperImage(void) {
+    Class cls = NSClassFromString(@"SBWallpaperView");
+    if ([cls instancesRespondToSelector:@selector(initWithOrientation:variant:)]) {
+        SBWallpaperView *wallpaper = [[cls alloc] initWithOrientation:UIImageOrientationUp variant:0];
+        if (wallpaper.image) return wallpaper.image;
+    }
+    return [UIImage imageWithContentsOfFile:@"/var/mobile/Library/SpringBoard/LockBackgroundThumbnail.jpg"];
+}
+
+static CGRect LM18ClockHeaderFrame(CGRect bounds) {
+    BOOL tall = bounds.size.height >= 520.0f;
+    return CGRectMake(0.0f, tall ? 4.0f : 2.0f, bounds.size.width, tall ? 152.0f : 132.0f);
+}
+
+static CGRect LM18WidgetsFrame(CGRect bounds) {
+    CGFloat top = bounds.size.height >= 520.0f ? 158.0f : 134.0f;
+    return CGRectMake(0.0f, top, bounds.size.width, 52.0f);
+}
+
+static CGRect LM18HomeBarFrame(CGRect bounds) {
+    return CGRectMake(floorf((bounds.size.width - 114.0f) * 0.5f), bounds.size.height - 12.0f, 114.0f, 4.0f);
+}
+
+static CGFloat LM18NotificationTopY(CGRect bounds, BOOL hasCard) {
+    CGFloat widgetsBottom = CGRectGetMaxY(LM18WidgetsFrame(bounds));
+    return widgetsBottom + (hasCard ? 172.0f : 32.0f);
+}
+
+static UIImage *LM18ClearXIconImage(void);
 
 static NSString *LM18BulletinKey(id b) {
     if (!b) return nil;
@@ -3170,6 +3212,8 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 - (void)onBatteryOrTimeNotification:(NSNotification *)note {
     [self.clockHeaderView updateClockAndDate];
     [self.widgetsRowView refreshWidgets];
+    [self.notificationCenterClock updateClockAndDate];
+    [self.notificationCenterWidgets refreshWidgets];
 }
 
 - (void)onPasscodeDismissedNotification:(NSNotification *)note {
@@ -3180,6 +3224,8 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     LM18ReloadUserPreferences();
     [self.clockHeaderView applyThemeColors];
     [self.widgetsRowView refreshWidgets];
+    [self.notificationCenterClock applyThemeColors];
+    [self.notificationCenterWidgets refreshWidgets];
 }
 
 - (void)syncClockAndWidgetsNow {
@@ -3284,14 +3330,8 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 }
 
 - (CGFloat)notificationRestTopYForBounds:(CGRect)bounds {
-    CGFloat h = bounds.size.height;
-    BOOL tall = (h >= 520.0f);
-    CGFloat widgetsBottom = tall ? 210.0f : 186.0f;
-    if (self.cardVisible && !self.isExpanded && ![self isUnlockSuppressed]) {
-        CGFloat cardH = 142.0f;
-        return floorf((float)(widgetsBottom + 2.0f + cardH + 28.0f));
-    }
-    return floorf((float)(widgetsBottom + 32.0f));
+    BOOL hasCard = self.cardVisible && !self.isExpanded && ![self isUnlockSuppressed];
+    return LM18NotificationTopY(bounds, hasCard);
 }
 
 - (CGRect)bulletinZoneRectForBounds:(CGRect)bounds {
@@ -3519,21 +3559,56 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
 #pragma mark - Notification Center
 
-- (void)reloadNotificationCenter {
-    [self.notificationCenterTable reloadData];
+static UILabel *LM18MakeNotificationTitleLabel(void) {
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
+    title.backgroundColor = [UIColor clearColor];
+    title.textColor = [UIColor colorWithWhite:1.0f alpha:0.96f];
+    title.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.28f];
+    title.shadowOffset = CGSizeMake(0.0f, 1.0f);
+    title.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:16.5f];
+    if (!title.font) title.font = [UIFont boldSystemFontOfSize:16.5f];
+    title.text = LM18IsVietnamese() ? @"Trung t\u00e2m th\u00f4ng b\u00e1o" : @"Notification Center";
+    title.userInteractionEnabled = NO;
+    return title;
+}
+
+static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.backgroundColor = [UIColor colorWithRed:0.08f green:0.08f blue:0.11f alpha:0.46f];
+    button.layer.cornerRadius = 13.0f;
+    button.showsTouchWhenHighlighted = NO;
+    button.accessibilityLabel = LM18IsVietnamese() ? @"X\u00f3a h\u1ebft" : @"Clear All";
+    [button setImage:LM18ClearXIconImage() forState:UIControlStateNormal];
+    [button addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)layoutNotificationCenter {
+    if (!self.notificationCenterWindow) return;
+    CGRect bounds = self.notificationCenterWindow.bounds;
+    CGFloat width = bounds.size.width;
     BOOL hasNotifications = gLM18UnreadNotifs.count > 0;
+    CGFloat contentTop = CGRectGetMaxY(self.notificationCenterWidgets.frame) + 12.0f;
+    LM18NowPlayingCardView *card = self.notificationCenterCard;
+    BOOL hasCard = card && !card.hidden;
+    if (hasCard) {
+        card.frame = [self targetCardFrameForBounds:bounds hasNotifs:hasNotifications expanded:NO];
+        [card updateBackdropImage:card.backdropImageView.image screenBounds:bounds];
+    }
+    CGFloat listY = LM18NotificationTopY(bounds, hasCard);
+    CGFloat headerY = listY - 27.0f;
+    self.notificationCenterTitle.frame = CGRectMake(14.0f, headerY + 1.0f, width - 62.0f, 24.0f);
+    self.notificationCenterClearButton.frame = CGRectMake(width - 40.0f, headerY, 26.0f, 26.0f);
+    self.notificationCenterTable.frame = CGRectMake(0.0f, listY, width, MAX(0.0f, bounds.size.height - 44.0f - listY));
+    self.notificationCenterEmptyLabel.frame = CGRectMake(14.0f, contentTop, width - 28.0f, 26.0f);
     self.notificationCenterEmptyLabel.hidden = hasNotifications;
+    self.notificationCenterTitle.hidden = !hasNotifications;
     self.notificationCenterClearButton.hidden = !hasNotifications;
 }
 
-- (UIButton *)notificationCenterButtonWithTitle:(NSString *)title action:(SEL)action {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    [button setTitle:title forState:UIControlStateNormal];
-    [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [button setTitleColor:[UIColor colorWithWhite:1.0f alpha:0.55f] forState:UIControlStateHighlighted];
-    button.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return button;
+- (void)reloadNotificationCenter {
+    [self layoutNotificationCenter];
+    [self.notificationCenterTable reloadData];
 }
 
 - (void)showNotificationCenter {
@@ -3549,49 +3624,59 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     window.windowLevel = UIWindowLevelStatusBar + 1.0f;
     window.clipsToBounds = YES;
     UIView *panel = [[UIView alloc] initWithFrame:window.bounds];
+    panel.opaque = YES;
     panel.backgroundColor = [UIColor colorWithRed:0.08f green:0.09f blue:0.13f alpha:1.0f];
-    CAGradientLayer *background = [CAGradientLayer layer];
-    background.frame = panel.bounds;
-    background.colors = [NSArray arrayWithObjects:
-        (__bridge id)[UIColor colorWithRed:0.19f green:0.23f blue:0.31f alpha:1.0f].CGColor,
-        (__bridge id)panel.backgroundColor.CGColor, nil];
-    [panel.layer addSublayer:background];
     [window addSubview:panel];
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14.0f, 24.0f, width - 116.0f, 36.0f)];
-    title.backgroundColor = [UIColor clearColor];
-    title.textColor = [UIColor whiteColor];
-    title.font = [UIFont boldSystemFontOfSize:20.0f];
-    title.adjustsFontSizeToFitWidth = YES;
-    title.minimumScaleFactor = 0.78f;
-    title.text = vietnamese ? @"Trung t\u00e2m th\u00f4ng b\u00e1o" : @"Notification Center";
+    UIImage *image = LM18LockWallpaperImage();
+    UIImageView *wallpaper = [[UIImageView alloc] initWithFrame:panel.bounds];
+    wallpaper.image = image;
+    wallpaper.contentMode = UIViewContentModeScaleAspectFill;
+    wallpaper.clipsToBounds = YES;
+    [panel addSubview:wallpaper];
+
+    LM18ClockHeaderView *clock = [[LM18ClockHeaderView alloc] initWithFrame:LM18ClockHeaderFrame(panel.bounds)];
+    clock.padlockView.hidden = YES;
+    [panel addSubview:clock];
+
+    LM18WidgetsRowView *widgets = [[LM18WidgetsRowView alloc] initWithFrame:LM18WidgetsFrame(panel.bounds)];
+    [panel addSubview:widgets];
+
+    UILabel *title = LM18MakeNotificationTitleLabel();
     [panel addSubview:title];
 
-    UIButton *clear = [self notificationCenterButtonWithTitle:(vietnamese ? @"X\u00f3a h\u1ebft" : @"Clear All")
-                                                     action:@selector(onNotificationCenterClearTapped)];
-    clear.frame = CGRectMake(width - 94.0f, 20.0f, 84.0f, 44.0f);
+    UIButton *clear = LM18MakeNotificationClearButton(self, @selector(onNotificationCenterClearTapped));
     [panel addSubview:clear];
 
-    CGRect listFrame = CGRectMake(0.0f, 68.0f, width, height - 116.0f);
-    UITableView *table = [[UITableView alloc] initWithFrame:listFrame style:UITableViewStylePlain];
+    UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     table.backgroundColor = [UIColor clearColor];
     table.opaque = NO;
     table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.showsVerticalScrollIndicator = NO;
     table.dataSource = self;
     table.delegate = self;
     [panel addSubview:table];
 
-    UILabel *empty = [[UILabel alloc] initWithFrame:CGRectInset(listFrame, 18.0f, 0.0f)];
+    UILabel *empty = [[UILabel alloc] initWithFrame:CGRectZero];
     empty.backgroundColor = [UIColor clearColor];
-    empty.textColor = [UIColor colorWithWhite:1.0f alpha:0.70f];
+    empty.textColor = LM18CurrentClockColor(0.90f);
+    empty.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.28f];
+    empty.shadowOffset = CGSizeMake(0.0f, 1.0f);
     empty.textAlignment = NSTextAlignmentCenter;
     empty.font = [UIFont systemFontOfSize:16.0f];
     empty.text = vietnamese ? @"Kh\u00f4ng c\u00f3 th\u00f4ng b\u00e1o" : @"No Notifications";
     [panel addSubview:empty];
 
-    UIButton *close = [self notificationCenterButtonWithTitle:(vietnamese ? @"\u0110\u00f3ng" : @"Close")
-                                                     action:@selector(onNotificationCenterClose)];
-    close.frame = CGRectMake(0.0f, height - 48.0f, width, 48.0f);
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
+    close.frame = CGRectMake(0.0f, height - 44.0f, width, 44.0f);
+    close.accessibilityLabel = vietnamese ? @"\u0110\u00f3ng" : @"Close";
+    [close addTarget:self action:@selector(onNotificationCenterClose) forControlEvents:UIControlEventTouchUpInside];
+    CGRect barFrame = CGRectOffset(LM18HomeBarFrame(panel.bounds), 0.0f, -CGRectGetMinY(close.frame));
+    UIView *bar = [[UIView alloc] initWithFrame:barFrame];
+    bar.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.88f];
+    bar.layer.cornerRadius = 2.0f;
+    bar.userInteractionEnabled = NO;
+    [close addSubview:bar];
     UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc] initWithTarget:self
                                                                                action:@selector(onNotificationCenterClose)];
     swipe.direction = UISwipeGestureRecognizerDirectionUp;
@@ -3600,9 +3685,18 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 
     self.notificationCenterWindow = window;
     self.notificationCenterTable = table;
+    self.notificationCenterWallpaper = image;
+    self.notificationCenterClock = clock;
+    self.notificationCenterWidgets = widgets;
+    self.notificationCenterTitle = title;
     self.notificationCenterEmptyLabel = empty;
     self.notificationCenterClearButton = clear;
+    [self refreshNowPlayingAnimated:NO];
     [self reloadNotificationCenter];
+    self.notificationCenterTimer = [NSTimer timerWithTimeInterval:1.0 target:self
+                                                         selector:@selector(onNotificationCenterTick:)
+                                                         userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.notificationCenterTimer forMode:NSRunLoopCommonModes];
 
     panel.transform = CGAffineTransformMakeTranslation(0.0f, -height);
     window.hidden = NO;
@@ -3616,10 +3710,15 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if (!window || (animated && self.notificationCenterClosing)) return;
     self.notificationCenterClosing = YES;
     window.userInteractionEnabled = NO;
+    [self.notificationCenterTimer invalidate];
+    self.notificationCenterTimer = nil;
+    [self.notificationCenterCard.waveformView setAnimating:NO];
+    [self.notificationCenterCard hideVolumeBarAnimated:NO];
 
     if (animated) {
+        UIView *panel = self.notificationCenterTable.superview;
         LM18SmoothAnimate(0.22, ^{
-            window.alpha = 0.0f;
+            panel.transform = CGAffineTransformMakeTranslation(0.0f, -window.bounds.size.height);
         }, ^(BOOL finished) {
             if (self.notificationCenterWindow == window) [self closeNotificationCenterAnimated:NO];
         });
@@ -3629,9 +3728,20 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     window.hidden = YES;
     self.notificationCenterWindow = nil;
     self.notificationCenterTable = nil;
+    self.notificationCenterWallpaper = nil;
+    self.notificationCenterClock = nil;
+    self.notificationCenterWidgets = nil;
+    self.notificationCenterCard = nil;
+    self.notificationCenterTrackKey = nil;
+    self.notificationCenterTitle = nil;
     self.notificationCenterEmptyLabel = nil;
     self.notificationCenterClearButton = nil;
     self.notificationCenterClosing = NO;
+}
+
+- (void)onNotificationCenterTick:(NSTimer *)timer {
+    [self.notificationCenterClock updateClockAndDate];
+    if (self.notificationCenterCard && !self.notificationCenterCard.hidden) [self refreshNowPlayingAnimated:NO];
 }
 
 - (void)onNotificationCenterClose {
@@ -3774,23 +3884,10 @@ static UIImage *LM18ClearXIconImage(void) {
         self.notifHeaderBar.hidden = YES;
         [self.lockContainer addSubview:self.notifHeaderBar];
 
-        self.notifHeaderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-        self.notifHeaderLabel.backgroundColor = [UIColor clearColor];
-        self.notifHeaderLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.96f];
-        self.notifHeaderLabel.shadowColor = [UIColor colorWithWhite:0.0f alpha:0.28f];
-        self.notifHeaderLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
-        self.notifHeaderLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:16.5f];
-        if (!self.notifHeaderLabel.font) self.notifHeaderLabel.font = [UIFont boldSystemFontOfSize:16.5f];
-        self.notifHeaderLabel.text = LM18IsVietnamese() ? @"Trung t\u00e2m th\u00f4ng b\u00e1o" : @"Notification Center";
-        self.notifHeaderLabel.userInteractionEnabled = NO;
+        self.notifHeaderLabel = LM18MakeNotificationTitleLabel();
         [self.notifHeaderBar addSubview:self.notifHeaderLabel];
 
-        self.notifClearButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        self.notifClearButton.backgroundColor = [UIColor colorWithRed:0.08f green:0.08f blue:0.11f alpha:0.46f];
-        self.notifClearButton.layer.cornerRadius = 13.0f;
-        self.notifClearButton.showsTouchWhenHighlighted = NO;
-        [self.notifClearButton setImage:LM18ClearXIconImage() forState:UIControlStateNormal];
-        [self.notifClearButton addTarget:self action:@selector(onClearAllNotificationsTapped) forControlEvents:UIControlEventTouchUpInside];
+        self.notifClearButton = LM18MakeNotificationClearButton(self, @selector(onClearAllNotificationsTapped));
         [self.notifHeaderBar addSubview:self.notifClearButton];
 
         self.flashlightButton = [self makeBottomCircleButtonWithImage:LM18FlashlightIconImage([UIColor whiteColor]) holdAction:@selector(onFlashlightHeld:)];
@@ -3949,24 +4046,18 @@ static UIImage *LM18ClearXIconImage(void) {
     }
     CGFloat w = bounds.size.width;
     CGFloat h = bounds.size.height;
-    BOOL tall = (h >= 520.0f);
-
     if (CGAffineTransformIsIdentity(self.lockContainer.transform)) {
         self.lockContainer.frame = bounds;
     }
 
     // 1. Header (Top-edge Padlock + Date + Vertically Centered iOS 18 Clock)
-    CGFloat headerY = tall ? 4.0f : 2.0f;
-    CGFloat headerH = tall ? 152.0f : 132.0f;
     if (CGAffineTransformIsIdentity(self.clockHeaderView.transform)) {
-        self.clockHeaderView.frame = CGRectMake(0.0f, headerY, w, headerH);
+        self.clockHeaderView.frame = LM18ClockHeaderFrame(bounds);
     }
 
     // 2. Widgets Row (Clock sits dead-center between Date & Widgets, 52pt circles!)
-    CGFloat widgetsY = tall ? 158.0f : 134.0f;
-    CGFloat widgetsH = 52.0f;
     if (CGAffineTransformIsIdentity(self.widgetsRowView.transform)) {
-        self.widgetsRowView.frame = CGRectMake(0.0f, widgetsY, w, widgetsH);
+        self.widgetsRowView.frame = LM18WidgetsFrame(bounds);
     }
 
     // 3. Bottom Controls (Balanced iOS 18 Flashlight + Camera + Home Bar proportions)
@@ -3982,10 +4073,8 @@ static UIImage *LM18ClearXIconImage(void) {
         self.cameraButton.layer.cornerRadius = btnD * 0.5f;
     }
 
-    CGFloat barW = 114.0f;
-    CGFloat barH = 4.0f;
     if (CGAffineTransformIsIdentity(self.homeBarPill.transform)) {
-        self.homeBarPill.frame = CGRectMake(floorf((float)((w - barW) * 0.5f)), h - 12.0f, barW, barH);
+        self.homeBarPill.frame = LM18HomeBarFrame(bounds);
     }
 
     // 4. Music Card
@@ -4444,8 +4533,54 @@ static UIImage *LM18ClearXIconImage(void) {
     return (ipod && ipod.nowPlayingItem != nil);
 }
 
+static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
+    MPMediaItemArtwork *artwork = [item valueForProperty:MPMediaItemPropertyArtwork];
+    UIImage *image = [artwork imageWithSize:CGSizeMake(200.0f, 200.0f)];
+    if (image) return image;
+    return data.length > 0 ? [UIImage imageWithData:data] : nil;
+}
+
+- (void)updateNotificationCenterCardWithTitle:(NSString *)title
+                                       artist:(NSString *)artist
+                                     trackKey:(NSString *)trackKey
+                                         item:(MPMediaItem *)item
+                                  artworkData:(NSData *)artworkData
+                                       playing:(BOOL)playing
+                                       elapsed:(double)elapsed
+                                      duration:(double)duration {
+    LM18NowPlayingCardView *card = self.notificationCenterCard;
+    if (!card) {
+        CGRect bounds = self.notificationCenterWindow.bounds;
+        CGRect frame = [self targetCardFrameForBounds:bounds hasNotifs:(gLM18UnreadNotifs.count > 0) expanded:NO];
+        card = [[LM18NowPlayingCardView alloc] initWithFrame:frame];
+        card.delegate = self;
+        card.artworkButton.userInteractionEnabled = NO;
+        UIImage *blur = LM18BlurredImageFromImage(self.notificationCenterWallpaper, bounds.size);
+        [card updateBackdropImage:blur screenBounds:bounds];
+        [self.notificationCenterTable.superview insertSubview:card belowSubview:self.notificationCenterTitle];
+        self.notificationCenterCard = card;
+        card.hidden = YES;
+    }
+
+    if (![trackKey isEqualToString:self.notificationCenterTrackKey]) {
+        self.notificationCenterTrackKey = trackKey;
+        [card updateTitle:title artist:artist artwork:LM18NowPlayingArtwork(item, artworkData)];
+    }
+    [card updateIsPlaying:playing waveformAllowed:YES];
+    [card updateElapsed:elapsed duration:duration];
+    if (card.hidden) {
+        card.hidden = NO;
+        [self layoutNotificationCenter];
+    }
+}
+
 - (void)refreshNowPlayingAnimated:(BOOL)animated {
-    if (!self.awayView || !self.cardView || [self isUnlockSuppressed]) return;
+    BOOL showingCenter = self.notificationCenterWindow != nil;
+    if (showingCenter) {
+        if (self.notificationCenterClosing) return;
+    } else if (!self.awayView || !self.cardView || [self isUnlockSuppressed]) {
+        return;
+    }
 
     SBMediaController *mc = [self mediaController];
     NSDictionary *info = [self nowPlayingInfoFromMediaController:mc];
@@ -4513,10 +4648,33 @@ static UIImage *LM18ClearXIconImage(void) {
     }
 
     if (title.length > 0) hasTrack = YES;
+    BOOL shouldShow = hasTrack || isPlaying || (!showingCenter && self.forceShowCard);
+    NSData *artworkData = nil;
+    NSString *trackKey = nil;
+    if (shouldShow) {
+        id artworkObject = [info objectForKey:@"kMRMediaRemoteNowPlayingInfoArtworkData"];
+        if ([artworkObject isKindOfClass:[NSData class]]) artworkData = (NSData *)artworkObject;
+        trackKey = [NSString stringWithFormat:@"%@|%@|%lu", title ? title : @"", artist ? artist : @"",
+                    (unsigned long)artworkData.length];
+    }
+
+    if (showingCenter) {
+        if (shouldShow) {
+            [self updateNotificationCenterCardWithTitle:title artist:artist trackKey:trackKey item:ipodItem
+                                            artworkData:artworkData playing:isPlaying elapsed:elapsed duration:duration];
+        } else if (self.notificationCenterCard && !self.notificationCenterCard.hidden
+                   && CFAbsoluteTimeGetCurrent() >= self.trackChangeGraceUntil) {
+            [self.notificationCenterCard updateIsPlaying:NO waveformAllowed:NO];
+            [self.notificationCenterCard hideVolumeBarAnimated:NO];
+            self.notificationCenterCard.hidden = YES;
+            self.notificationCenterTrackKey = nil;
+            [self layoutNotificationCenter];
+        }
+        return;
+    }
+
     self.currentTrackTitle = title;
     if (hasTrack) self.forceShowCard = NO;
-
-    BOOL shouldShow = (hasTrack || isPlaying || self.forceShowCard);
 
     if (shouldShow) {
         [self.pendingHideTimer invalidate];
@@ -4525,26 +4683,9 @@ static UIImage *LM18ClearXIconImage(void) {
         // Lazy blur: ONLY capture wallpaper blur when music card is actually shown!
         [self captureWallpaperBackdropIfNeeded:NO];
 
-        NSData *mrArtData = nil;
-        if (info) {
-            id ad = [info objectForKey:@"kMRMediaRemoteNowPlayingInfoArtworkData"];
-            if ([ad isKindOfClass:[NSData class]]) mrArtData = (NSData *)ad;
-        }
-        NSString *trackKey = [NSString stringWithFormat:@"%@|%@|%lu",
-                              title ? title : @"",
-                              artist ? artist : @"",
-                              (unsigned long)(mrArtData ? mrArtData.length : 0)];
-
         if (![trackKey isEqualToString:self.lastTrackKey]) {
             self.lastTrackKey = trackKey;
-            UIImage *artImg = nil;
-            if (ipodItem) {
-                MPMediaItemArtwork *art = [ipodItem valueForProperty:MPMediaItemPropertyArtwork];
-                if (art) artImg = [art imageWithSize:CGSizeMake(200.0f, 200.0f)];
-            }
-            if (!artImg && mrArtData && mrArtData.length > 0) {
-                artImg = [UIImage imageWithData:mrArtData];
-            }
+            UIImage *artImg = LM18NowPlayingArtwork(ipodItem, artworkData);
             self.cachedArtwork = artImg;
             self.cachedArtBlur = artImg ? LM18BlurredImageFromImage(artImg, [UIScreen mainScreen].bounds.size) : nil;
             [self.cardView updateTitle:title artist:artist artwork:artImg];
