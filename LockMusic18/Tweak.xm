@@ -2491,6 +2491,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 
 @interface LM18NotifCardCell : UITableViewCell <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) id<LM18NotifCardCellDelegate> cellDelegate;
+@property (nonatomic, strong) NSDictionary *notificationEntry;
 @property (nonatomic, strong) UIView *cardContainer;
 @property (nonatomic, strong) UIImageView *appIconView;
 @property (nonatomic, strong) UILabel *titleLabel;
@@ -2589,6 +2590,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 
 - (void)prepareForReuse {
     [super prepareForReuse];
+    self.notificationEntry = nil;
     self.isSliding = NO;
     [self resetSlideVisuals];
 }
@@ -2669,12 +2671,13 @@ static NSString *LM18LoadCustomClockFontName(void) {
 
 - (void)onTap:(UITapGestureRecognizer *)tap {
     if (tap.state != UIGestureRecognizerStateEnded) return;
+    NSDictionary *entry = self.notificationEntry;
     LM18RestartLockScreenDimTimer();
     [UIView animateWithDuration:0.08 animations:^{
         self.cardContainer.transform = CGAffineTransformMakeScale(0.97f, 0.97f);
     } completion:^(BOOL finished) {
         self.cardContainer.transform = CGAffineTransformIdentity;
-        if (self.cellDelegate) [self.cellDelegate notifCardCellDidTap:self];
+        if (entry && self.notificationEntry == entry) [self.cellDelegate notifCardCellDidTap:self];
     }];
 }
 
@@ -2698,13 +2701,14 @@ static NSString *LM18LoadCustomClockFontName(void) {
         BOOL shouldDelete = (pan.state == UIGestureRecognizerStateEnded) &&
                             (dx <= -84.0f || (vel.x <= -500.0f && dx <= -38.0f));
         if (shouldDelete) {
+            NSDictionary *entry = self.notificationEntry;
             self.isSliding = YES;
             LM18GentleUnlockAnimate(0.48, ^{
                 [self applySlideX:-w];
                 self.alpha = 0.0f;
             }, ^(BOOL finished) {
                 self.isSliding = NO;
-                if (self.cellDelegate) {
+                if (entry && self.notificationEntry == entry && self.cellDelegate) {
                     [self.cellDelegate notifCardCellDidRequestDelete:self];
                 } else {
                     [self resetSlideVisuals];
@@ -2733,6 +2737,9 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, strong) UITableView *notifTableView;
 @property (nonatomic, strong) UIWindow *notificationCenterWindow;
 @property (nonatomic, strong) UITableView *notificationCenterTable;
+@property (nonatomic, copy) NSArray *notificationCenterEntries;
+@property (nonatomic, strong) NSMutableDictionary *preparedNotificationCenterCells;
+@property (nonatomic, assign) BOOL notificationCenterNeedsReload;
 @property (nonatomic, strong) UIImage *notificationCenterWallpaper;
 @property (nonatomic, strong) LM18ClockHeaderView *notificationCenterClock;
 @property (nonatomic, strong) LM18WidgetsRowView *notificationCenterWidgets;
@@ -2811,13 +2818,17 @@ static NSString *LM18LoadCustomClockFontName(void) {
 - (void)finishNotificationCenterRevealAtDistance:(CGFloat)distance velocity:(CGFloat)velocity;
 - (void)closeNotificationCenterAnimated:(BOOL)animated;
 - (void)reloadNotificationCenter;
+- (void)scheduleNotificationCenterPreparation;
+- (BOOL)notificationCenterIsMoving;
 - (CGRect)targetCardFrameForBounds:(CGRect)bounds hasNotifs:(BOOL)hasNotifs expanded:(BOOL)expanded;
 @end
 
 static __weak SBAwayBulletinListController *gLM18BulletinListController = nil;
 static __weak SBBulletinListController *gLM18NCController = nil;
 static NSMutableArray *gLM18UnreadNotifs = nil;
-static NSMutableDictionary *gLM18AppIconCache = nil;
+static NSCache *gLM18AppIconCache = nil;
+static NSString *const kLM18NotificationCellReuseID = @"LM18NotifCardCell";
+static const CGFloat kLM18NotificationRowHeight = 66.0f;
 static BOOL gLM18BootstrappedFromNC = NO;
 static BOOL gLM18OpeningNotification = NO;
 
@@ -3004,7 +3015,10 @@ static UIImage *LM18FallbackBadgeIcon(NSString *label) {
 
 static UIImage *LM18AppIconForSectionID(NSString *secID, NSString *fallbackName) {
     if (secID.length == 0) return LM18FallbackBadgeIcon(fallbackName);
-    if (!gLM18AppIconCache) gLM18AppIconCache = [[NSMutableDictionary alloc] init];
+    if (!gLM18AppIconCache) {
+        gLM18AppIconCache = [[NSCache alloc] init];
+        gLM18AppIconCache.countLimit = 40;
+    }
     UIImage *cached = [gLM18AppIconCache objectForKey:secID];
     if (cached) return cached;
 
@@ -3031,7 +3045,18 @@ static UIImage *LM18AppIconForSectionID(NSString *secID, NSString *fallbackName)
         } @catch (NSException *e) {
         }
     }
-    if (!icon) {
+    if (icon && icon.size.width > 0.0f && icon.size.height > 0.0f) {
+        CGSize size = CGSizeMake(32.0f, 32.0f);
+        CGFloat scale = MAX(size.width / icon.size.width, size.height / icon.size.height);
+        CGFloat width = icon.size.width * scale;
+        CGFloat height = icon.size.height * scale;
+        CGRect rect = CGRectMake((size.width - width) * 0.5f, (size.height - height) * 0.5f, width, height);
+        UIGraphicsBeginImageContextWithOptions(size, NO, 0.0f);
+        [icon drawInRect:rect];
+        UIImage *preparedIcon = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        if (preparedIcon) icon = preparedIcon;
+    } else {
         icon = LM18FallbackBadgeIcon(fallbackName.length > 0 ? fallbackName : secID);
     }
     if (icon) {
@@ -3084,6 +3109,14 @@ static NSDate *LM18DateFromBulletin(id b) {
     return d ? d : [NSDate date];
 }
 
+static NSUInteger LM18IndexOfUnreadNotification(NSString *key) {
+    for (NSUInteger index = 0; index < gLM18UnreadNotifs.count; index++) {
+        NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:index];
+        if ([[entry objectForKey:@"key"] isEqualToString:key]) return index;
+    }
+    return NSNotFound;
+}
+
 static BOOL LM18UpsertUnreadBulletin(id b, BOOL insertAtTop) {
     if (!LM18IsRealUserBulletin(b)) return NO;
     NSString *key = LM18BulletinKey(b);
@@ -3121,12 +3154,10 @@ static BOOL LM18UpsertUnreadBulletin(id b, BOOL insertAtTop) {
                            b, @"bulletin",
                            nil];
 
-    for (NSUInteger i = 0; i < gLM18UnreadNotifs.count; i++) {
-        NSDictionary *cur = [gLM18UnreadNotifs objectAtIndex:i];
-        if ([[cur objectForKey:@"key"] isEqualToString:key]) {
-            [gLM18UnreadNotifs replaceObjectAtIndex:i withObject:entry];
-            return NO; // modified existing
-        }
+    NSUInteger index = LM18IndexOfUnreadNotification(key);
+    if (index != NSNotFound) {
+        [gLM18UnreadNotifs replaceObjectAtIndex:index withObject:entry];
+        return NO;
     }
     if (insertAtTop) {
         [gLM18UnreadNotifs insertObject:entry atIndex:0];
@@ -3236,6 +3267,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     if (self) {
         self.isScreenAwake = YES;
         [self registerObserversIfNeeded];
+        [self scheduleNotificationCenterPreparation];
     }
     return self;
 }
@@ -3252,6 +3284,7 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     [nc addObserver:self selector:@selector(onBatteryOrTimeNotification:) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(onBatteryOrTimeNotification:) name:UIDeviceBatteryStateDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(onBatteryOrTimeNotification:) name:UIApplicationSignificantTimeChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(onNotificationCenterMemoryWarning:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     [nc addObserver:self selector:@selector(onPasscodeDismissedNotification:) name:@"LM18PasscodeDismissedNotification" object:nil];
 
     LM18ReloadUserPreferences();
@@ -3407,18 +3440,22 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
     return CGRectMake(0.0f, topY, w, floorf((float)availH));
 }
 
-- (void)refreshNotificationTimestamps {
-    if (!self.notifTableView || self.notifTableView.hidden) return;
-    NSArray *visible = [self.notifTableView indexPathsForVisibleRows];
+- (void)refreshNotificationTimestampsInTable:(UITableView *)tableView entries:(NSArray *)entries {
+    if (!tableView || tableView.hidden) return;
+    NSArray *visible = [tableView indexPathsForVisibleRows];
     for (NSIndexPath *ip in visible) {
-        if (ip.row >= 0 && ip.row < (NSInteger)gLM18UnreadNotifs.count) {
-            NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)ip.row];
-            LM18NotifCardCell *cell = (LM18NotifCardCell *)[self.notifTableView cellForRowAtIndexPath:ip];
+        if (ip.row >= 0 && ip.row < (NSInteger)entries.count) {
+            NSDictionary *entry = [entries objectAtIndex:(NSUInteger)ip.row];
+            LM18NotifCardCell *cell = (LM18NotifCardCell *)[tableView cellForRowAtIndexPath:ip];
             if ([cell isKindOfClass:[LM18NotifCardCell class]] && !cell.isSliding) {
                 cell.timeLabel.text = LM18RelativeTimeString([entry objectForKey:@"date"]);
             }
         }
     }
+}
+
+- (void)refreshNotificationTimestamps {
+    [self refreshNotificationTimestampsInTable:self.notifTableView entries:gLM18UnreadNotifs];
 }
 
 - (void)setNotifScrollPerformanceMode:(BOOL)active {
@@ -3550,29 +3587,45 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return gLM18UnreadNotifs ? (NSInteger)gLM18UnreadNotifs.count : 0;
+    NSArray *entries = tableView == self.notificationCenterTable ? self.notificationCenterEntries : gLM18UnreadNotifs;
+    return (NSInteger)entries.count;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    return 66.0f;
+- (void)configureNotificationCell:(LM18NotifCardCell *)cell entry:(NSDictionary *)entry cachedIconOnly:(BOOL)cachedIconOnly {
+    cell.notificationEntry = entry;
+    NSString *sectionID = [entry objectForKey:@"sectionID"];
+    NSString *title = [entry objectForKey:@"title"];
+    UIImage *icon = nil;
+    if (cachedIconOnly) {
+        icon = [gLM18AppIconCache objectForKey:sectionID];
+        if (!icon) self.notificationCenterNeedsReload = YES;
+    } else {
+        icon = LM18AppIconForSectionID(sectionID, title);
+    }
+    [cell configureWithTitle:title body:[entry objectForKey:@"body"]
+                     timeText:LM18RelativeTimeString([entry objectForKey:@"date"]) icon:icon];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    static NSString *const kReuseID = @"LM18NotifCardCell";
-    LM18NotifCardCell *cell = (LM18NotifCardCell *)[tableView dequeueReusableCellWithIdentifier:kReuseID];
-    if (!cell) {
-        cell = [[LM18NotifCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kReuseID];
-        cell.cellDelegate = self;
+    BOOL fromCenter = tableView == self.notificationCenterTable;
+    NSArray *entries = fromCenter ? self.notificationCenterEntries : gLM18UnreadNotifs;
+    NSDictionary *entry = indexPath.row >= 0 && indexPath.row < (NSInteger)entries.count
+        ? [entries objectAtIndex:(NSUInteger)indexPath.row] : nil;
+
+    if (fromCenter && entry) {
+        NSString *key = [entry objectForKey:@"key"];
+        LM18NotifCardCell *prepared = [self.preparedNotificationCenterCells objectForKey:key];
+        if (prepared) {
+            [self.preparedNotificationCenterCells removeObjectForKey:key];
+            if (prepared.notificationEntry == entry) return prepared;
+        }
     }
-    if (gLM18UnreadNotifs && indexPath.row >= 0 && indexPath.row < (NSInteger)gLM18UnreadNotifs.count) {
-        NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)indexPath.row];
-        NSString *secID = [entry objectForKey:@"sectionID"];
-        NSString *title = [entry objectForKey:@"title"];
-        NSString *body = [entry objectForKey:@"body"];
-        NSString *timeStr = LM18RelativeTimeString([entry objectForKey:@"date"]);
-        UIImage *icon = LM18AppIconForSectionID(secID, title);
-        [cell configureWithTitle:title body:body timeText:timeStr icon:icon];
-    }
+
+    LM18NotifCardCell *cell = (LM18NotifCardCell *)[tableView dequeueReusableCellWithIdentifier:kLM18NotificationCellReuseID];
+    if (!cell) cell = [[LM18NotifCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kLM18NotificationCellReuseID];
+    cell.cellDelegate = self;
+    BOOL cachedIconOnly = fromCenter && (self.notificationCenterOpening || [self notificationCenterIsMoving]);
+    if (entry) [self configureNotificationCell:cell entry:entry cachedIconOnly:cachedIconOnly];
     return cell;
 }
 
@@ -3602,6 +3655,10 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 }
 
 - (void)handleNotificationsDataChanged:(BOOL)isNewIncoming {
+    if ([self notificationCenterIsMoving]) {
+        self.notificationCenterNeedsReload = YES;
+        return;
+    }
     if (isNewIncoming && self.isExpanded) {
         [self setExpanded:NO animated:YES];
     }
@@ -3622,6 +3679,54 @@ static void P18AttachAndActivateOverlayIfNeeded(UIView *lv);
 }
 
 #pragma mark - Notification Center
+
+- (BOOL)notificationCenterIsMoving {
+    UIWindow *window = self.notificationCenterWindow;
+    if (!window || window.hidden) return NO;
+    UIGestureRecognizerState state = self.notificationCenterDismissPan.state;
+    return !self.notificationCenterTable.superview.userInteractionEnabled
+        || state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged;
+}
+
+- (void)scheduleNotificationCenterPreparation {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(prepareNotificationCenterCells:) object:nil];
+    if (self.notificationCenterWindow) return;
+    [self performSelector:@selector(prepareNotificationCenterCells:) withObject:nil afterDelay:0.12
+                  inModes:[NSArray arrayWithObject:NSDefaultRunLoopMode]];
+}
+
+- (void)prepareNotificationCenterCells:(id)unused {
+    if (self.notificationCenterWindow || gLM18NotificationSwipeRoute == LM18NotificationSwipeReveal
+        || !LM18CanShowNotificationCenter()) return;
+    LM18BootstrapUnreadFromNotificationCenter();
+
+    CGRect bounds = [UIScreen mainScreen].bounds;
+    CGFloat listHeight = MAX(0.0f, bounds.size.height - 44.0f - LM18NotificationTopY(bounds, NO));
+    NSUInteger count = MIN(gLM18UnreadNotifs.count, (NSUInteger)ceilf(listHeight / kLM18NotificationRowHeight));
+    NSMutableDictionary *prepared = [NSMutableDictionary dictionaryWithCapacity:count];
+    for (NSUInteger index = 0; index < count; index++) {
+        @autoreleasepool {
+            NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:index];
+            NSString *key = [entry objectForKey:@"key"];
+            LM18NotifCardCell *cell = [self.preparedNotificationCenterCells objectForKey:key];
+            if (!cell || cell.notificationEntry != entry) {
+                cell = [[LM18NotifCardCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:kLM18NotificationCellReuseID];
+                cell.cellDelegate = self;
+                cell.frame = CGRectMake(0.0f, 0.0f, bounds.size.width, kLM18NotificationRowHeight);
+                [self configureNotificationCell:cell entry:entry cachedIconOnly:NO];
+                [cell layoutIfNeeded];
+            }
+            [prepared setObject:cell forKey:key];
+        }
+    }
+    self.preparedNotificationCenterCells = prepared;
+}
+
+- (void)onNotificationCenterMemoryWarning:(NSNotification *)note {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(prepareNotificationCenterCells:) object:nil];
+    self.preparedNotificationCenterCells = nil;
+    [gLM18AppIconCache removeAllObjects];
+}
 
 static UILabel *LM18MakeNotificationTitleLabel(void) {
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -3651,7 +3756,7 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     if (!self.notificationCenterWindow) return;
     CGRect bounds = self.notificationCenterWindow.bounds;
     CGFloat width = bounds.size.width;
-    BOOL hasNotifications = gLM18UnreadNotifs.count > 0;
+    BOOL hasNotifications = self.notificationCenterEntries.count > 0;
     CGFloat contentTop = CGRectGetMaxY(self.notificationCenterWidgets.frame) + 12.0f;
     LM18NowPlayingCardView *card = self.notificationCenterCard;
     BOOL hasCard = card && !card.hidden;
@@ -3671,13 +3776,24 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
 }
 
 - (void)reloadNotificationCenter {
+    if (!self.notificationCenterTable) {
+        [self scheduleNotificationCenterPreparation];
+        return;
+    }
+    if ([self notificationCenterIsMoving]) {
+        self.notificationCenterNeedsReload = YES;
+        return;
+    }
+    self.notificationCenterNeedsReload = NO;
+    self.notificationCenterEntries = [gLM18UnreadNotifs copy];
     [self layoutNotificationCenter];
     [self.notificationCenterTable reloadData];
 }
 
 - (void)beginNotificationCenterReveal {
     if (self.notificationCenterWindow || !LM18CanShowNotificationCenter()) return;
-    LM18BootstrapUnreadFromNotificationCenter();
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(prepareNotificationCenterCells:) object:nil];
+    self.notificationCenterEntries = [gLM18UnreadNotifs copy];
 
     CGRect bounds = [UIScreen mainScreen].bounds;
     CGFloat width = bounds.size.width;
@@ -3719,6 +3835,7 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     table.backgroundColor = [UIColor clearColor];
     table.opaque = NO;
+    table.rowHeight = kLM18NotificationRowHeight;
     table.separatorStyle = UITableViewCellSeparatorStyleNone;
     table.showsVerticalScrollIndicator = NO;
     table.dataSource = self;
@@ -3798,6 +3915,15 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     void (^complete)(BOOL) = ^(BOOL finished) {
         if (self.notificationCenterWindow != window || self.notificationCenterClosing) return;
         panel.userInteractionEnabled = YES;
+        if (!gLM18BootstrappedFromNC) {
+            LM18BootstrapUnreadFromNotificationCenter();
+            if (gLM18UnreadNotifs.count > 0 && ![self.notificationCenterEntries isEqualToArray:gLM18UnreadNotifs]) {
+                self.notificationCenterNeedsReload = YES;
+            }
+        }
+        if (self.notificationCenterNeedsReload) [self reloadNotificationCenter];
+        [self refreshNotificationTimestampsInTable:self.notificationCenterTable entries:self.notificationCenterEntries];
+        [self refreshNowPlayingAnimated:NO];
         [self.notificationCenterCard.waveformView setAnimating:self.notificationCenterCard.isPlaying];
         if (!self.notificationCenterTimer) {
             self.notificationCenterTimer = [NSTimer timerWithTimeInterval:1.0 target:self
@@ -3823,7 +3949,10 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     CGFloat height = [UIScreen mainScreen].bounds.size.height;
     BOOL shouldOpen = LM18ShouldFinishNotificationCenterSwipe(distance, velocity, height)
         && LM18CanShowNotificationCenter();
-    if (!shouldOpen && !self.notificationCenterOpening) return;
+    if (!shouldOpen && !self.notificationCenterOpening) {
+        [self scheduleNotificationCenterPreparation];
+        return;
+    }
 
     [self trackNotificationCenterRevealAtDistance:distance];
     if (shouldOpen) {
@@ -3863,6 +3992,8 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     __atomic_store_n(&gLM18NotificationCenterVisible, NO, __ATOMIC_RELAXED);
     self.notificationCenterWindow = nil;
     self.notificationCenterTable = nil;
+    self.notificationCenterEntries = nil;
+    self.notificationCenterNeedsReload = NO;
     self.notificationCenterWallpaper = nil;
     self.notificationCenterClock = nil;
     self.notificationCenterWidgets = nil;
@@ -3873,11 +4004,11 @@ static UIButton *LM18MakeNotificationClearButton(id target, SEL action) {
     self.notificationCenterClearButton = nil;
     self.notificationCenterDismissPan = nil;
     self.notificationCenterClosing = NO;
+    [self scheduleNotificationCenterPreparation];
 }
 
 - (void)onNotificationCenterTick:(NSTimer *)timer {
-    UIGestureRecognizerState state = self.notificationCenterDismissPan.state;
-    if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) return;
+    if ([self notificationCenterIsMoving]) return;
     [self.notificationCenterClock updateClockAndDate];
     if (self.notificationCenterCard && !self.notificationCenterCard.hidden) [self refreshNowPlayingAnimated:NO];
 }
@@ -4026,6 +4157,7 @@ static UIImage *LM18ClearXIconImage(void) {
         self.notifTableView = [[UITableView alloc] initWithFrame:[self bulletinZoneRectForBounds:sb] style:UITableViewStylePlain];
         self.notifTableView.backgroundColor = [UIColor clearColor];
         self.notifTableView.opaque = NO;
+        self.notifTableView.rowHeight = kLM18NotificationRowHeight;
         self.notifTableView.separatorStyle = UITableViewCellSeparatorStyleNone;
         self.notifTableView.showsVerticalScrollIndicator = NO;
         self.notifTableView.showsHorizontalScrollIndicator = NO;
@@ -4727,7 +4859,7 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     LM18NowPlayingCardView *card = self.notificationCenterCard;
     if (!card) {
         CGRect bounds = self.notificationCenterWindow.bounds;
-        CGRect frame = [self targetCardFrameForBounds:bounds hasNotifs:(gLM18UnreadNotifs.count > 0) expanded:NO];
+        CGRect frame = [self targetCardFrameForBounds:bounds hasNotifs:(self.notificationCenterEntries.count > 0) expanded:NO];
         card = [[LM18NowPlayingCardView alloc] initWithFrame:frame];
         card.delegate = self;
         card.artworkButton.userInteractionEnabled = NO;
@@ -4749,14 +4881,14 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     [card updateElapsed:elapsed duration:duration];
     if (card.hidden) {
         card.hidden = NO;
-        [self layoutNotificationCenter];
+        if (!self.notificationCenterWindow.hidden) [self layoutNotificationCenter];
     }
 }
 
 - (void)refreshNowPlayingAnimated:(BOOL)animated {
     BOOL showingCenter = self.notificationCenterWindow != nil;
     if (showingCenter) {
-        if (self.notificationCenterClosing) return;
+        if (self.notificationCenterClosing || [self notificationCenterIsMoving]) return;
     } else if (!self.awayView || !self.cardView || [self isUnlockSuppressed]) {
         return;
     }
@@ -5219,13 +5351,15 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     BOOL fromCenter = (ip != nil);
     if (fromCenter && (self.notificationCenterClosing || !LM18CanShowNotificationCenter())) return;
     if (!ip) ip = [self.notifTableView indexPathForCell:cell];
-    if (!ip || ip.row < 0 || ip.row >= (NSInteger)gLM18UnreadNotifs.count) return;
+    if (!ip) return;
+    NSUInteger index = fromCenter ? LM18IndexOfUnreadNotification([cell.notificationEntry objectForKey:@"key"]) : (NSUInteger)ip.row;
+    if (index >= gLM18UnreadNotifs.count) return;
 
-    NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)ip.row];
+    NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:index];
     NSString *secID = [[entry objectForKey:@"sectionID"] copy];
     id b = [entry objectForKey:@"bulletin"];
 
-    [gLM18UnreadNotifs removeObjectAtIndex:(NSUInteger)ip.row];
+    [gLM18UnreadNotifs removeObjectAtIndex:index];
     LM18ClearBulletinFromSystemObservers(b, secID);
     if (fromCenter) {
         [self closeNotificationCenterAnimated:NO];
@@ -5258,16 +5392,18 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     BOOL fromCenter = (ip != nil);
     if (fromCenter && (self.notificationCenterClosing || !LM18CanShowNotificationCenter())) return;
     if (!ip) ip = [self.notifTableView indexPathForCell:cell];
-    if (!ip || ip.row < 0 || ip.row >= (NSInteger)gLM18UnreadNotifs.count) {
+    NSUInteger index = NSNotFound;
+    if (ip) index = fromCenter ? LM18IndexOfUnreadNotification([cell.notificationEntry objectForKey:@"key"]) : (NSUInteger)ip.row;
+    if (index >= gLM18UnreadNotifs.count) {
         [cell resetSlideVisuals];
         return;
     }
 
-    NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:(NSUInteger)ip.row];
+    NSDictionary *entry = [gLM18UnreadNotifs objectAtIndex:index];
     NSString *secID = [entry objectForKey:@"sectionID"];
     id b = [entry objectForKey:@"bulletin"];
 
-    [gLM18UnreadNotifs removeObjectAtIndex:(NSUInteger)ip.row];
+    [gLM18UnreadNotifs removeObjectAtIndex:index];
     LM18ClearBulletinFromSystemObservers(b, secID);
 
     if (fromCenter) {
@@ -5307,6 +5443,7 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
             LM18ClearBulletinFromSystemObservers([entry objectForKey:@"bulletin"], [entry objectForKey:@"sectionID"]);
         }
         [gLM18UnreadNotifs removeAllObjects];
+        [self reloadNotificationCenter];
         if (self.notifTableView) {
             [self.notifTableView reloadData];
             self.notifTableView.transform = CGAffineTransformIdentity;
@@ -5437,6 +5574,7 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     } else {
         gLM18OpeningNotification = NO;
     }
+    [self scheduleNotificationCenterPreparation];
 }
 
 - (void)handleDoubleTapHomeOnLockScreen {
@@ -5878,7 +6016,11 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     gLM18NotificationSwipeRoute = LM18NotificationSwipeStock;
     if (route == LM18NotificationSwipeReveal) {
         LM18LockController *controller = [LM18LockController sharedController];
-        if (controller.notificationCenterOpening) [controller closeNotificationCenterAnimated:YES];
+        if (controller.notificationCenterOpening) {
+            [controller closeNotificationCenterAnimated:YES];
+        } else {
+            [controller scheduleNotificationCenterPreparation];
+        }
     }
     return route != LM18NotificationSwipeStock;
 }
