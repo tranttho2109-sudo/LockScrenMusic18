@@ -26,6 +26,7 @@
 // ============================================================================
 @interface SBApplication : NSObject
 - (NSString *)displayIdentifier;
+- (BOOL)isRunning;
 @end
 
 @interface SBApplicationController : NSObject
@@ -4855,6 +4856,17 @@ static UIImage *LM18ClearXIconImage(void) {
     return nil;
 }
 
+- (BOOL)hasActiveMediaSessionForController:(SBMediaController *)mc {
+    if (!mc) return NO;
+    if ([mc respondsToSelector:@selector(isPlaying)] && [mc isPlaying]) return YES;
+    SBApplication *app = [mc respondsToSelector:@selector(nowPlayingApplication)] ? [mc nowPlayingApplication] : nil;
+    if (!app) return NO;
+    if ([app respondsToSelector:@selector(isRunning)]) {
+        return [app isRunning];
+    }
+    return YES;
+}
+
 - (BOOL)isUsingIPodMusicPlayer:(SBMediaController *)mc {
     NSString *appID = nil;
     if (mc && [mc respondsToSelector:@selector(nowPlayingApplication)]) {
@@ -4925,21 +4937,26 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     }
 
     SBMediaController *mc = [self mediaController];
-    NSDictionary *info = [self nowPlayingInfoFromMediaController:mc];
-    BOOL useIPod = [self isUsingIPodMusicPlayer:mc];
+    BOOL activeSession = [self hasActiveMediaSessionForController:mc];
+    NSDictionary *info = activeSession ? [self nowPlayingInfoFromMediaController:mc] : nil;
+    BOOL useIPod = activeSession && [self isUsingIPodMusicPlayer:mc];
     MPMusicPlayerController *ipod = useIPod ? [MPMusicPlayerController iPodMusicPlayer] : nil;
     MPMediaItem *ipodItem = ipod ? ipod.nowPlayingItem : nil;
 
     BOOL isPlaying = NO;
-    if (mc && [mc respondsToSelector:@selector(isPlaying)]) {
-        isPlaying = [mc isPlaying];
-    } else if (ipod) {
-        isPlaying = (ipod.playbackState == MPMusicPlaybackStatePlaying);
+    if (activeSession) {
+        if (mc && [mc respondsToSelector:@selector(isPlaying)]) {
+            isPlaying = [mc isPlaying];
+        } else if (ipod) {
+            isPlaying = (ipod.playbackState == MPMusicPlaybackStatePlaying);
+        }
     }
 
     BOOL hasTrack = NO;
-    if (mc && [mc respondsToSelector:@selector(hasTrack)]) hasTrack = [mc hasTrack];
-    if (!hasTrack && ipodItem != nil) hasTrack = YES;
+    if (activeSession) {
+        if (mc && [mc respondsToSelector:@selector(hasTrack)]) hasTrack = [mc hasTrack];
+        if (!hasTrack && ipodItem != nil) hasTrack = YES;
+    }
 
     NSString *title = nil;
     NSString *artist = nil;
@@ -5095,10 +5112,13 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     if ([self isUnlockSuppressed]) return;
 
     SBMediaController *mc = [self mediaController];
-    BOOL isPlaying = (mc && [mc respondsToSelector:@selector(isPlaying)]) ? [mc isPlaying] : NO;
-    BOOL hasTrack = (mc && [mc respondsToSelector:@selector(hasTrack)]) ? [mc hasTrack] : NO;
-    MPMusicPlayerController *ipod = [MPMusicPlayerController iPodMusicPlayer];
-    if (!hasTrack && ipod && ipod.nowPlayingItem != nil) hasTrack = YES;
+    BOOL activeSession = [self hasActiveMediaSessionForController:mc];
+    BOOL isPlaying = activeSession && (mc && [mc respondsToSelector:@selector(isPlaying)]) ? [mc isPlaying] : NO;
+    BOOL hasTrack = activeSession && (mc && [mc respondsToSelector:@selector(hasTrack)]) ? [mc hasTrack] : NO;
+    if (activeSession && !hasTrack) {
+        MPMusicPlayerController *ipod = [MPMusicPlayerController iPodMusicPlayer];
+        if (ipod && ipod.nowPlayingItem != nil) hasTrack = YES;
+    }
 
     if (hasTrack || isPlaying || self.forceShowCard) {
         [self refreshNowPlayingAnimated:NO];
@@ -5646,8 +5666,9 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
 }
 
 - (void)cardDidTapPrev:(LM18NowPlayingCardView *)card {
-    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.5;
     SBMediaController *mc = [self mediaController];
+    if (![self hasActiveMediaSessionForController:mc]) return;
+    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.5;
     if (mc && [mc respondsToSelector:@selector(changeTrack:)]) {
         [mc changeTrack:-1];
     } else {
@@ -5659,8 +5680,9 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
 }
 
 - (void)cardDidTapPlayPause:(LM18NowPlayingCardView *)card {
-    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.0;
     SBMediaController *mc = [self mediaController];
+    if (![self hasActiveMediaSessionForController:mc]) return;
+    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.0;
     if (mc && [mc respondsToSelector:@selector(togglePlayPause)]) {
         [mc togglePlayPause];
     } else {
@@ -5677,8 +5699,9 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
 }
 
 - (void)cardDidTapNext:(LM18NowPlayingCardView *)card {
-    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.5;
     SBMediaController *mc = [self mediaController];
+    if (![self hasActiveMediaSessionForController:mc]) return;
+    self.trackChangeGraceUntil = CFAbsoluteTimeGetCurrent() + 1.5;
     if (mc && [mc respondsToSelector:@selector(changeTrack:)]) {
         [mc changeTrack:1];
     } else {

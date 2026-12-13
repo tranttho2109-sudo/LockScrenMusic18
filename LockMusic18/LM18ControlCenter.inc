@@ -49,17 +49,25 @@ static UILabel *LM18ControlLabel(CGRect frame, CGFloat size, BOOL bold) {
 }
 
 static UIColor *LM18ControlSurfaceColor(void) {
-    return [UIColor colorWithRed:0.09f green:0.12f blue:0.18f alpha:0.67f];
+    return [UIColor colorWithWhite:0.06f alpha:0.46f];
+}
+
+static UIColor *LM18ControlBorderColor(void) {
+    return [UIColor colorWithWhite:1.0f alpha:0.11f];
+}
+
+static UIColor *LM18ControlActiveSurfaceColor(void) {
+    return [UIColor colorWithWhite:1.0f alpha:0.93f];
 }
 
 static UIColor *LM18ControlAccent(LM18Control control) {
     switch (control) {
-        case LM18ControlAirplane: return [UIColor colorWithRed:0.67f green:0.29f blue:0.10f alpha:1.0f];
-        case LM18ControlCellular: return [UIColor colorWithRed:0.07f green:0.51f blue:0.30f alpha:1.0f];
-        case LM18ControlRotation: return [UIColor colorWithRed:0.71f green:0.21f blue:0.33f alpha:1.0f];
-        case LM18ControlDoNotDisturb: return [UIColor colorWithRed:0.33f green:0.24f blue:0.61f alpha:1.0f];
-        case LM18ControlFlashlight: return [UIColor colorWithRed:0.47f green:0.31f blue:0.10f alpha:1.0f];
-        default: return [UIColor colorWithRed:0.08f green:0.37f blue:0.77f alpha:1.0f];
+        case LM18ControlAirplane: return [UIColor colorWithRed:1.00f green:0.58f blue:0.00f alpha:1.0f];
+        case LM18ControlCellular: return [UIColor colorWithRed:0.18f green:0.78f blue:0.35f alpha:1.0f];
+        case LM18ControlRotation: return [UIColor colorWithRed:0.96f green:0.26f blue:0.36f alpha:1.0f];
+        case LM18ControlDoNotDisturb: return [UIColor colorWithRed:0.37f green:0.36f blue:0.90f alpha:1.0f];
+        case LM18ControlFlashlight: return [UIColor colorWithRed:0.92f green:0.58f blue:0.08f alpha:1.0f];
+        default: return [UIColor colorWithRed:0.00f green:0.48f blue:1.00f alpha:1.0f];
     }
 }
 
@@ -150,18 +158,23 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
             CGContextAddLineToPoint(ctx, 21.1f, 7.3f);
             CGContextStrokePath(ctx);
             break;
-        case LM18ControlIconMoon:
+        case LM18ControlIconMoon: {
             CGContextSaveGState(ctx);
-            CGContextAddEllipseInRect(ctx, CGRectMake(2.6f, 3.1f, 17.5f, 17.5f));
+            UIColor *badgeBg = ink ? [color colorWithAlphaComponent:0.18f] : [UIColor colorWithWhite:1.0f alpha:0.18f];
+            CGContextSetFillColorWithColor(ctx, badgeBg.CGColor);
+            CGContextFillEllipseInRect(ctx, CGRectMake(0.8f, 0.8f, 22.4f, 22.4f));
+            CGContextSetFillColorWithColor(ctx, color.CGColor);
+            CGContextAddEllipseInRect(ctx, CGRectMake(5.8f, 5.8f, 12.4f, 12.4f));
             CGContextClip(ctx);
-            CGContextAddEllipseInRect(ctx, CGRectMake(2.6f, 3.1f, 17.5f, 17.5f));
-            CGContextAddEllipseInRect(ctx, CGRectMake(8.7f, 1.6f, 13.0f, 13.0f));
+            CGContextAddEllipseInRect(ctx, CGRectMake(5.8f, 5.8f, 12.4f, 12.4f));
+            CGContextAddEllipseInRect(ctx, CGRectMake(10.1f, 4.6f, 9.4f, 9.4f));
             CGContextEOFillPath(ctx);
             CGContextRestoreGState(ctx);
             break;
+        }
         case LM18ControlIconAlarm:
-            CGContextSetLineWidth(ctx, 2.65f);
-            CGContextSetStrokeColorWithColor(ctx, [color colorWithAlphaComponent:0.62f].CGColor);
+            CGContextSetLineWidth(ctx, 2.35f);
+            CGContextSetStrokeColorWithColor(ctx, [color colorWithAlphaComponent:0.96f].CGColor);
             CGContextStrokeEllipseInRect(ctx, CGRectMake(4.8f, 5.4f, 14.4f, 14.4f));
             CGContextMoveToPoint(ctx, 3.5f, 6.0f);
             CGContextAddLineToPoint(ctx, 6.0f, 3.5f);
@@ -173,9 +186,9 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
             CGContextAddLineToPoint(ctx, 18.2f, 21.0f);
             CGContextStrokePath(ctx);
             CGContextSetStrokeColorWithColor(ctx, color.CGColor);
-            CGContextMoveToPoint(ctx, 12.0f, 8.4f);
+            CGContextMoveToPoint(ctx, 12.0f, 8.6f);
             CGContextAddLineToPoint(ctx, 12.0f, 12.4f);
-            CGContextAddLineToPoint(ctx, 15.2f, 12.4f);
+            CGContextAddLineToPoint(ctx, 15.0f, 12.4f);
             CGContextStrokePath(ctx);
             break;
         case LM18ControlIconFlashlight: {
@@ -303,11 +316,16 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         self.track = [[UIView alloc] initWithFrame:CGRectZero];
         self.track.userInteractionEnabled = NO;
         self.track.backgroundColor = vertical ? LM18ControlSurfaceColor() : [UIColor colorWithWhite:1.0f alpha:0.22f];
-        self.track.layer.cornerRadius = vertical ? 22.0f : 2.0f;
+        self.track.layer.cornerRadius = vertical ? 21.0f : 2.0f;
+        if (vertical) {
+            self.track.layer.borderWidth = 0.5f;
+            self.track.layer.borderColor = LM18ControlBorderColor().CGColor;
+        }
         self.track.clipsToBounds = YES;
         [self addSubview:self.track];
         self.fill = [[UIView alloc] initWithFrame:CGRectZero];
-        self.fill.backgroundColor = [UIColor colorWithRed:0.88f green:0.94f blue:1.0f alpha:1.0f];
+        self.fill.backgroundColor = vertical ? [UIColor colorWithWhite:1.0f alpha:0.92f]
+                                             : [UIColor colorWithWhite:1.0f alpha:0.86f];
         self.fill.clipsToBounds = vertical;
         if (icon) {
             self.glyph = [[UIImageView alloc] initWithImage:icon];
@@ -324,14 +342,14 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    self.track.frame = self.vertical ? CGRectInset(self.bounds, 4.5f, 0.0f)
+    self.track.frame = self.vertical ? CGRectInset(self.bounds, 5.5f, 0.0f)
                                      : CGRectMake(0.0f, floorf(CGRectGetMidY(self.bounds)) - 2.0f, self.bounds.size.width, 4.0f);
     CGRect rect = self.track.bounds;
     if (self.vertical) {
         CGFloat height = roundf(rect.size.height * self.value);
         CGFloat fillTop = rect.size.height - height;
         self.fill.frame = CGRectMake(0.0f, fillTop, rect.size.width, height);
-        self.glyph.frame = CGRectMake(0.0f, rect.size.height - 34.0f, rect.size.width, 24.0f);
+        self.glyph.frame = CGRectMake(0.0f, rect.size.height - 32.0f, rect.size.width, 22.0f);
         self.filledGlyph.frame = CGRectOffset(self.glyph.frame, 0.0f, -fillTop);
     } else {
         self.fill.frame = CGRectMake(0.0f, 0.0f, roundf(rect.size.width * self.value), rect.size.height);
@@ -493,20 +511,22 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     button.tag = control;
     button.accessibilityLabel = title;
     button.backgroundColor = LM18ControlSurfaceColor();
-    button.layer.cornerRadius = frame.size.height * (showsTitle ? 0.38f : 0.5f);
+    button.layer.cornerRadius = frame.size.height * (showsTitle ? 0.46f : 0.5f);
+    button.layer.borderWidth = 0.5f;
+    button.layer.borderColor = LM18ControlBorderColor().CGColor;
     [button setImage:LM18DrawControlIcon(icon, size, nil) forState:UIControlStateNormal];
     if (control != LM18ControlAlarm) {
         UIColor *accent = LM18ControlAccent(control);
         [button setImage:LM18DrawControlIcon(icon, size, accent) forState:UIControlStateSelected];
-        [button setTitleColor:[UIColor colorWithWhite:0.14f alpha:1.0f] forState:UIControlStateSelected];
+        [button setTitleColor:[UIColor colorWithWhite:0.12f alpha:1.0f] forState:UIControlStateSelected];
     }
     if (showsTitle) {
         button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        button.contentEdgeInsets = UIEdgeInsetsMake(0.0f, 13.0f, 0.0f, 17.0f);
+        button.contentEdgeInsets = UIEdgeInsetsMake(0.0f, 11.0f, 0.0f, 14.0f);
         button.titleEdgeInsets = UIEdgeInsetsMake(0.0f, 8.0f, 0.0f, -8.0f);
-        button.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+        button.titleLabel.font = [UIFont boldSystemFontOfSize:11.5f];
         button.titleLabel.adjustsFontSizeToFitWidth = YES;
-        button.titleLabel.minimumScaleFactor = 0.80f;
+        button.titleLabel.minimumScaleFactor = 0.78f;
         if (control == LM18ControlRotation || control == LM18ControlFlashlight) button.titleLabel.numberOfLines = 2;
         [button setTitle:title forState:UIControlStateNormal];
         [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -540,41 +560,43 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 - (void)addMusicCardAt:(CGRect)frame {
     UIView *card = [[UIView alloc] initWithFrame:frame];
     card.backgroundColor = LM18ControlSurfaceColor();
-    card.layer.cornerRadius = 25.0f;
+    card.layer.cornerRadius = 22.0f;
+    card.layer.borderWidth = 0.5f;
+    card.layer.borderColor = LM18ControlBorderColor().CGColor;
     [self.controls addSubview:card];
 
     CGFloat artInset = 11.0f, artSide = frame.size.height - artInset * 2.0f;
     self.artwork = [[UIImageView alloc] initWithFrame:CGRectMake(artInset, artInset, artSide, artSide)];
-    self.artwork.backgroundColor = [UIColor colorWithRed:0.74f green:0.83f blue:1.0f alpha:0.21f];
-    self.artwork.layer.cornerRadius = 15.0f;
+    self.artwork.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.16f];
+    self.artwork.layer.cornerRadius = 13.0f;
     self.artwork.clipsToBounds = YES;
     self.artwork.contentMode = UIViewContentModeScaleAspectFill;
     [card addSubview:self.artwork];
 
     CGFloat x = CGRectGetMaxX(self.artwork.frame) + 12.0f;
     CGFloat width = frame.size.width - x - 14.0f;
-    self.songTitle = LM18ControlLabel(CGRectMake(x, 15.0f, width, 22.0f), 16.0f, YES);
-    self.songArtist = LM18ControlLabel(CGRectMake(x, 36.0f, width, 13.0f), 10.0f, NO);
+    self.songTitle = LM18ControlLabel(CGRectMake(x, 14.0f, width, 20.0f), 14.5f, YES);
+    self.songArtist = LM18ControlLabel(CGRectMake(x, 34.0f, width, 13.0f), 10.0f, NO);
     self.songArtist.textColor = [UIColor colorWithWhite:1.0f alpha:0.68f];
     [card addSubview:self.songTitle];
     [card addSubview:self.songArtist];
 
     CGFloat buttonWidth = floorf(width / 3.0f);
     CGFloat buttonX = x + (width - 3.0f * buttonWidth) * 0.5f;
-    self.previous = [self mediaButtonAt:CGRectMake(buttonX, 49.0f, buttonWidth, 42.0f) image:LM18PrevIconImage()
+    self.previous = [self mediaButtonAt:CGRectMake(buttonX, 46.0f, buttonWidth, 38.0f) image:LM18PrevIconImage()
         label:LM18ControlText(@"B\u00e0i tr\u01b0\u1edbc", @"Previous") action:@selector(onPrevious) parent:card];
-    self.playPause = [self mediaButtonAt:CGRectMake(buttonX + buttonWidth, 49.0f, buttonWidth, 42.0f) image:LM18PlayIconImage()
+    self.playPause = [self mediaButtonAt:CGRectMake(buttonX + buttonWidth, 46.0f, buttonWidth, 38.0f) image:LM18PlayIconImage()
         label:LM18ControlText(@"Ph\u00e1t", @"Play") action:@selector(onPlayPause) parent:card];
-    self.next = [self mediaButtonAt:CGRectMake(buttonX + 2.0f * buttonWidth, 49.0f, buttonWidth, 42.0f) image:LM18NextIconImage()
+    self.next = [self mediaButtonAt:CGRectMake(buttonX + 2.0f * buttonWidth, 46.0f, buttonWidth, 38.0f) image:LM18NextIconImage()
         label:LM18ControlText(@"B\u00e0i sau", @"Next") action:@selector(onNext) parent:card];
 
-    self.songProgress = [[LM18ControlSlider alloc] initWithFrame:CGRectMake(x, 91.0f, width, 14.0f)
+    self.songProgress = [[LM18ControlSlider alloc] initWithFrame:CGRectMake(x, 84.0f, width, 14.0f)
                                                        vertical:NO icon:nil filledIcon:nil];
     self.songProgress.accessibilityLabel = LM18ControlText(@"Ti\u1ebfn \u0111\u1ed9 b\u00e0i h\u00e1t", @"Playback position");
     [self.songProgress addTarget:self action:@selector(onSeek) forControlEvents:UIControlEventEditingDidEnd];
     [card addSubview:self.songProgress];
-    self.elapsedLabel = LM18ControlLabel(CGRectMake(x, 106.0f, 60.0f, 12.0f), 9.0f, NO);
-    self.remainingLabel = LM18ControlLabel(CGRectMake(x + width - 60.0f, 106.0f, 60.0f, 12.0f), 9.0f, NO);
+    self.elapsedLabel = LM18ControlLabel(CGRectMake(x, 99.0f, 60.0f, 12.0f), 9.0f, NO);
+    self.remainingLabel = LM18ControlLabel(CGRectMake(x + width - 60.0f, 99.0f, 60.0f, 12.0f), 9.0f, NO);
     self.remainingLabel.textAlignment = NSTextAlignmentRight;
     [card addSubview:self.elapsedLabel];
     [card addSubview:self.remainingLabel];
@@ -586,13 +608,14 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     CGRect bounds = [UIScreen mainScreen].bounds;
     CGFloat width = bounds.size.width;
     CGFloat height = bounds.size.height;
-    CGFloat margin = 18.0f, gap = 10.0f;
+    CGFloat margin = 23.0f, gap = 11.0f;
     CGFloat contentWidth = width - 2.0f * margin;
     CGFloat unit = (contentWidth - 3.0f * gap) / 4.0f;
     CGFloat halfWidth = 2.0f * unit + gap;
     CGFloat second = margin + unit + gap;
     CGFloat third = second + unit + gap;
     CGFloat fourth = third + unit + gap;
+    CGFloat tallShift = MAX(0.0f, floorf((height - 480.0f) * 0.28f));
 
     self.window = [[LM18NotificationCenterWindow alloc] initWithFrame:bounds];
     self.window.windowLevel = UIWindowLevelStatusBar + 70.0f;
@@ -601,7 +624,7 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.window.clipsToBounds = YES;
 
     self.backdrop = [[UIView alloc] initWithFrame:bounds];
-    self.backdrop.backgroundColor = [UIColor colorWithRed:0.13f green:0.18f blue:0.25f alpha:0.55f];
+    self.backdrop.backgroundColor = [UIColor colorWithWhite:0.08f alpha:0.52f];
     self.backdrop.userInteractionEnabled = NO;
     [self.window addSubview:self.backdrop];
     self.backdropImage = [[UIImageView alloc] initWithFrame:bounds];
@@ -609,56 +632,61 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.backdropImage.clipsToBounds = YES;
     [self.backdrop addSubview:self.backdropImage];
     UIView *shade = [[UIView alloc] initWithFrame:bounds];
-    shade.backgroundColor = [UIColor colorWithRed:0.07f green:0.12f blue:0.22f alpha:0.29f];
+    shade.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.22f];
     [self.backdrop addSubview:shade];
 
     self.controls = [[UIView alloc] initWithFrame:bounds];
+    UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onClose)];
+    dismissTap.delegate = self;
+    dismissTap.cancelsTouchesInView = NO;
+    [self.controls addGestureRecognizer:dismissTap];
     [self.window addSubview:self.controls];
-    [self addPowerButtonAt:CGRectMake(margin, 9.0f, 44.0f, 44.0f) icon:LM18ControlIconRespring title:@"Respring" control:LM18ControlRespring];
-    [self addPowerButtonAt:CGRectMake(width - margin - 44.0f, 9.0f, 44.0f, 44.0f) icon:LM18ControlIconPower
+    [self addPowerButtonAt:CGRectMake(margin - 6.0f, 8.0f, 44.0f, 44.0f) icon:LM18ControlIconRespring title:@"Respring" control:LM18ControlRespring];
+    [self addPowerButtonAt:CGRectMake(width - margin - 38.0f, 8.0f, 44.0f, 44.0f) icon:LM18ControlIconPower
         title:LM18ControlText(@"T\u1eaft ngu\u1ed3n", @"Power off") control:LM18ControlPower];
     self.statusBar = LM18MakeNotificationCenterStatusBar(contentWidth);
     if (self.statusBar) {
-        self.statusBar.frame = CGRectMake(margin, 57.0f, contentWidth, 20.0f);
+        self.statusBar.frame = CGRectMake(margin, 56.0f + tallShift * 0.4f, contentWidth, 20.0f);
+        self.statusBar.userInteractionEnabled = NO;
         [self.controls addSubview:self.statusBar];
     }
-    CGRect musicFrame = CGRectMake(margin, 80.0f, contentWidth, 122.0f);
+    CGRect musicFrame = CGRectMake(margin, 82.0f + tallShift, contentWidth, 114.0f);
     [self addMusicCardAt:musicFrame];
 
-    CGFloat radioY = CGRectGetMaxY(musicFrame) + 8.0f;
-    CGFloat pairY = radioY + unit + 7.0f;
-    CGFloat pillHeight = 49.0f;
+    CGFloat radioY = CGRectGetMaxY(musicFrame) + 12.0f;
+    CGFloat pairY = radioY + unit + 11.0f;
+    CGFloat pillHeight = 51.0f;
     CGFloat pairHeight = 2.0f * pillHeight + gap;
-    CGFloat shortcutsY = pairY + pairHeight + 8.0f;
-    UIButton *wifi = [self makeControlAt:CGRectMake(margin, radioY, unit, unit) icon:LM18ControlIconWiFi size:32.0f
+    CGFloat shortcutsY = pairY + pairHeight + 11.0f;
+    UIButton *wifi = [self makeControlAt:CGRectMake(margin, radioY, unit, unit) icon:LM18ControlIconWiFi size:27.0f
                                  title:@"Wi-Fi" control:LM18ControlWiFi showsTitle:NO];
-    UIButton *bluetooth = [self makeControlAt:CGRectMake(second, radioY, unit, unit) icon:LM18ControlIconBluetooth size:30.0f
+    UIButton *bluetooth = [self makeControlAt:CGRectMake(second, radioY, unit, unit) icon:LM18ControlIconBluetooth size:25.0f
                                       title:@"Bluetooth" control:LM18ControlBluetooth showsTitle:NO];
-    UIButton *data = [self makeControlAt:CGRectMake(third, radioY, unit, unit) icon:LM18ControlIconCellular size:32.0f
+    UIButton *data = [self makeControlAt:CGRectMake(third, radioY, unit, unit) icon:LM18ControlIconCellular size:27.0f
                                  title:LM18ControlText(@"D\u1eef li\u1ec7u di \u0111\u1ed9ng", @"Cellular Data") control:LM18ControlCellular showsTitle:NO];
-    UIButton *airplane = [self makeControlAt:CGRectMake(fourth, radioY, unit, unit) icon:LM18ControlIconAirplane size:33.0f
+    UIButton *airplane = [self makeControlAt:CGRectMake(fourth, radioY, unit, unit) icon:LM18ControlIconAirplane size:28.0f
                                      title:LM18ControlText(@"M\u00e1y bay", @"Airplane") control:LM18ControlAirplane showsTitle:NO];
-    UIButton *rotation = [self makeControlAt:CGRectMake(margin, pairY, halfWidth, pillHeight) icon:LM18ControlIconRotation size:27.0f
+    UIButton *rotation = [self makeControlAt:CGRectMake(margin, pairY, halfWidth, pillHeight) icon:LM18ControlIconRotation size:24.0f
                                      title:LM18ControlText(@"Kh\u00f3a xoay", @"Rotation") control:LM18ControlRotation showsTitle:YES];
     UIButton *quiet = [self makeControlAt:CGRectMake(margin, pairY + pillHeight + gap, halfWidth, pillHeight) icon:LM18ControlIconMoon size:26.0f
                                   title:LM18ControlText(@"Kh\u00f4ng l\u00e0m phi\u1ec1n", @"Do Not Disturb") control:LM18ControlDoNotDisturb showsTitle:YES];
-    UIButton *torch = [self makeControlAt:CGRectMake(margin, shortcutsY, halfWidth, 44.0f) icon:LM18ControlIconFlashlight size:26.0f
+    UIButton *torch = [self makeControlAt:CGRectMake(margin, shortcutsY, halfWidth, 46.0f) icon:LM18ControlIconFlashlight size:23.0f
                                   title:LM18ControlText(@"\u0110\u00e8n pin", @"Flashlight") control:LM18ControlFlashlight showsTitle:YES];
-    [self makeControlAt:CGRectMake(third, shortcutsY, halfWidth, 44.0f) icon:LM18ControlIconAlarm size:27.0f
+    [self makeControlAt:CGRectMake(third, shortcutsY, halfWidth, 46.0f) icon:LM18ControlIconAlarm size:24.0f
                   title:LM18ControlText(@"B\u00e1o th\u1ee9c", @"Alarm") control:LM18ControlAlarm showsTitle:YES];
     self.switchButtons = [NSArray arrayWithObjects:wifi, bluetooth, airplane, data, rotation, quiet, torch, nil];
 
     NSString *brightnessLabel = LM18ControlText(@"\u0110\u1ed9 s\u00e1ng", @"Brightness");
     NSString *volumeLabel = LM18ControlText(@"\u00c2m l\u01b0\u1ee3ng", @"Volume");
-    UIColor *sun = [UIColor colorWithRed:1.0f green:0.78f blue:0.27f alpha:1.0f];
-    UIColor *filledSun = [UIColor colorWithRed:0.63f green:0.35f blue:0.04f alpha:1.0f];
-    UIColor *filledVolume = [UIColor colorWithRed:0.17f green:0.27f blue:0.40f alpha:1.0f];
+    UIColor *sun = [UIColor colorWithRed:1.0f green:0.80f blue:0.20f alpha:1.0f];
+    UIColor *filledSun = [UIColor colorWithRed:0.92f green:0.64f blue:0.04f alpha:1.0f];
+    UIColor *filledVolume = [UIColor colorWithWhite:0.22f alpha:1.0f];
     self.brightness = [[LM18ControlSlider alloc] initWithFrame:CGRectMake(third, pairY, unit, pairHeight)
-                                                     vertical:YES icon:LM18DrawControlIcon(LM18ControlIconBrightness, 25.0f, sun)
-                                                   filledIcon:LM18DrawControlIcon(LM18ControlIconBrightness, 25.0f, filledSun)];
+                                                     vertical:YES icon:LM18DrawControlIcon(LM18ControlIconBrightness, 23.0f, sun)
+                                                   filledIcon:LM18DrawControlIcon(LM18ControlIconBrightness, 23.0f, filledSun)];
     self.volume = [[LM18ControlSlider alloc] initWithFrame:CGRectMake(fourth, pairY, unit, pairHeight)
-                                                 vertical:YES icon:LM18DrawControlIcon(LM18ControlIconVolume, 25.0f, nil)
-                                               filledIcon:LM18DrawControlIcon(LM18ControlIconVolume, 25.0f, filledVolume)];
+                                                 vertical:YES icon:LM18DrawControlIcon(LM18ControlIconVolume, 23.0f, nil)
+                                               filledIcon:LM18DrawControlIcon(LM18ControlIconVolume, 23.0f, filledVolume)];
     self.brightness.accessibilityLabel = brightnessLabel;
     self.volume.accessibilityLabel = volumeLabel;
     [self.brightness addTarget:self action:@selector(onBrightness:) forControlEvents:UIControlEventValueChanged];
@@ -761,11 +789,14 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     }
     self.songTitle.text = title.length ? title : (hasTrack ? LM18ControlText(@"\u0110ang ph\u00e1t", @"Now Playing")
                                                          : LM18ControlText(@"Kh\u00f4ng ph\u00e1t", @"Not Playing"));
-    self.songTitle.alpha = hasTrack ? 1.0f : 0.76f;
+    self.songTitle.font = hasTrack ? [UIFont boldSystemFontOfSize:15.0f] : [UIFont boldSystemFontOfSize:13.5f];
+    self.songTitle.alpha = hasTrack ? 1.0f : 0.54f;
     self.songArtist.text = hasTrack ? artist : nil;
     self.previous.enabled = hasTrack;
+    self.playPause.enabled = hasTrack;
     self.next.enabled = hasTrack;
     self.previous.alpha = hasTrack ? 1.0f : 0.34f;
+    self.playPause.alpha = hasTrack ? 1.0f : 0.34f;
     self.next.alpha = self.previous.alpha;
     [self.playPause setImage:(playing ? LM18PauseIconImage() : LM18PlayIconImage()) forState:UIControlStateNormal];
     self.playPause.accessibilityLabel = playing ? LM18ControlText(@"T\u1ea1m d\u1eebng", @"Pause") : LM18ControlText(@"Ph\u00e1t", @"Play");
@@ -799,9 +830,9 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         UIColor *stateColor = button.selected ? [UIColor colorWithWhite:0.34f alpha:1.0f]
                                               : [UIColor colorWithWhite:1.0f alpha:0.72f];
         NSDictionary *titleStyle = [NSDictionary dictionaryWithObjectsAndKeys:
-            [UIFont boldSystemFontOfSize:12.0f], NSFontAttributeName, titleColor, NSForegroundColorAttributeName, nil];
+            [UIFont boldSystemFontOfSize:11.5f], NSFontAttributeName, titleColor, NSForegroundColorAttributeName, nil];
         NSDictionary *stateStyle = [NSDictionary dictionaryWithObjectsAndKeys:
-            [UIFont systemFontOfSize:10.0f], NSFontAttributeName, stateColor, NSForegroundColorAttributeName, nil];
+            [UIFont systemFontOfSize:9.5f], NSFontAttributeName, stateColor, NSForegroundColorAttributeName, nil];
         displayTitle = [[NSMutableAttributedString alloc] initWithString:title attributes:titleStyle];
         [displayTitle appendAttributedString:[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:value]
                                                                               attributes:stateStyle]];
@@ -818,8 +849,11 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     BOOL active = state == 1;
     if (button.selected != active) {
         button.selected = active;
-        UIColor *color = active ? [UIColor colorWithRed:0.94f green:0.97f blue:1.0f alpha:1.0f]
+        UIColor *color = active ? LM18ControlActiveSurfaceColor()
                                 : LM18ControlSurfaceColor();
+        CGColorRef borderColor = active ? [UIColor colorWithWhite:1.0f alpha:0.35f].CGColor
+                                        : LM18ControlBorderColor().CGColor;
+        button.layer.borderColor = borderColor;
         if (self.presentation == LM18ControlCenterOpen) {
             LM18SmoothAnimate(0.14, ^{ button.backgroundColor = color; }, nil);
         } else {
@@ -945,9 +979,9 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     if (self.presentation == LM18ControlCenterOpen) [self.delegate seekToFraction:(float)self.songProgress.value duration:self.trackDuration];
 }
 
-- (void)onPrevious { [self.delegate cardDidTapPrev:nil]; }
-- (void)onPlayPause { [self.delegate cardDidTapPlayPause:nil]; }
-- (void)onNext { [self.delegate cardDidTapNext:nil]; }
+- (void)onPrevious { if (self.trackKey) [self.delegate cardDidTapPrev:nil]; }
+- (void)onPlayPause { if (self.trackKey) [self.delegate cardDidTapPlayPause:nil]; }
+- (void)onNext { if (self.trackKey) [self.delegate cardDidTapNext:nil]; }
 - (void)onClose { [self closeAnimated:YES]; }
 
 - (void)setProgress:(CGFloat)progress {
@@ -1054,8 +1088,16 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     }
 }
 
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if ([gestureRecognizer isKindOfClass:[UITapGestureRecognizer class]]) {
+        return self.presentation == LM18ControlCenterOpen && touch.view == self.controls;
+    }
+    return YES;
+}
+
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
     if (self.presentation != LM18ControlCenterOpen) return NO;
+    if (![gestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) return YES;
     CGPoint velocity = [(UIPanGestureRecognizer *)gestureRecognizer velocityInView:self.window];
     return velocity.y < 0.0f && -velocity.y >= fabsf(velocity.x);
 }
