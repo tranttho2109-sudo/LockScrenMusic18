@@ -573,6 +573,7 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 @property (nonatomic, assign) double trackDuration;
 @property (nonatomic, assign) LM18ControlCenterPresentation presentation;
 @property (nonatomic, assign) CGFloat progress;
+@property (nonatomic, assign) CFTimeInterval lastTrackTime;
 @property (nonatomic, assign) NSUInteger transition;
 @property (nonatomic, assign) NSUInteger backdropGeneration;
 @property (nonatomic, assign) BOOL backdropPreparing;
@@ -1205,54 +1206,73 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     _progress = clamped;
     self.backdropImage.alpha = _progress;
     self.controls.alpha = _progress;
-    CGFloat ty = (_progress >= 1.0f) ? 0.0f : -(1.0f - _progress) * 32.0f;
+    CGFloat ty = (_progress >= 1.0f) ? 0.0f : -(1.0f - _progress) * 36.0f;
     self.controls.transform = CGAffineTransformMakeTranslation(0.0f, ty);
+}
+
+- (void)beginRevealPresentationIfNeeded {
+    if (self.presentation != LM18ControlCenterHidden) return;
+    [self buildInterfaceIfNeeded];
+    BOOL inApp = self.usingLiveBackdrop || LM18HasForegroundApp();
+    self.usingLiveBackdrop = inApp;
+    if (inApp) {
+        if (self.pendingLiveBackdropImage) {
+            [self applyLiveBackdropImage:self.pendingLiveBackdropImage animated:NO];
+        } else {
+            self.backdropImage.image = nil;
+            self.backdropImage.backgroundColor = [UIColor colorWithWhite:0.05f alpha:0.68f];
+            if (!self.liveBackdropInFlight) {
+                // Capture while the overlay window is still hidden.
+                [self captureLiveBackdropForReveal];
+            }
+        }
+    } else {
+        [self prepareCachedBackdropIfNeeded];
+        self.backdropImage.image = self.cachedBackdropImage;
+        self.backdropImage.backgroundColor = self.cachedBackdropImage
+            ? [UIColor clearColor]
+            : [UIColor colorWithRed:0.07f green:0.08f blue:0.11f alpha:0.86f];
+    }
+    self.presentation = LM18ControlCenterRevealing;
+    self.controls.userInteractionEnabled = NO;
+    _progress = 0.0f;
+    self.lastTrackTime = CACurrentMediaTime();
+    self.backdropImage.alpha = 0.0f;
+    self.controls.alpha = 0.0f;
+    self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -36.0f);
+    [self setControlsRasterized:YES];
+    self.window.hidden = NO;
 }
 
 - (void)trackRevealAtDistance:(CGFloat)distance {
     if (self.presentation == LM18ControlCenterHidden) {
         if (distance <= 0.0f || !LM18CanShowNotificationCenter()) return;
-        [self buildInterfaceIfNeeded];
-        BOOL inApp = self.usingLiveBackdrop || LM18HasForegroundApp();
-        self.usingLiveBackdrop = inApp;
-        if (inApp) {
-            if (self.pendingLiveBackdropImage) {
-                [self applyLiveBackdropImage:self.pendingLiveBackdropImage animated:NO];
-            } else {
-                self.backdropImage.image = nil;
-                self.backdropImage.backgroundColor = [UIColor colorWithWhite:0.05f alpha:0.68f];
-                if (!self.liveBackdropInFlight) {
-                    // Capture while the overlay window is still hidden.
-                    [self captureLiveBackdropForReveal];
-                }
-            }
-        } else {
-            [self prepareCachedBackdropIfNeeded];
-            self.backdropImage.image = self.cachedBackdropImage;
-            self.backdropImage.backgroundColor = self.cachedBackdropImage
-                ? [UIColor clearColor]
-                : [UIColor colorWithRed:0.07f green:0.08f blue:0.11f alpha:0.86f];
-        }
-        self.presentation = LM18ControlCenterRevealing;
-        self.controls.userInteractionEnabled = NO;
-        _progress = 0.0f;
-        self.backdropImage.alpha = 0.0f;
-        self.controls.alpha = 0.0f;
-        self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -32.0f);
-        [self setControlsRasterized:YES];
-        self.window.hidden = NO;
+        [self beginRevealPresentationIfNeeded];
     }
     if (self.presentation == LM18ControlCenterRevealing) {
-        self.progress = distance / MAX(1.0f, self.window.bounds.size.height * 0.50f);
+        CGFloat rawTarget = MAX(0.0f, MIN(1.0f, distance / MAX(1.0f, self.window.bounds.size.height * 0.62f)));
+        CFTimeInterval now = CACurrentMediaTime();
+        CFTimeInterval dt = now - self.lastTrackTime;
+        self.lastTrackTime = now;
+        if (dt < 0.001) dt = 0.016;
+        if (dt > 0.05) dt = 0.05;
+        // Cap reveal speed so fast flicks glide smoothly instead of jumping in 2-3 frames.
+        CGFloat maxStep = (CGFloat)(dt * 2.1);
+        CGFloat next = self.progress;
+        if (rawTarget > next) next = MIN(rawTarget, next + maxStep);
+        else next = MAX(rawTarget, next - maxStep * 1.4f);
+        self.progress = next;
     }
 }
 
 - (void)finishRevealAtDistance:(CGFloat)distance velocity:(CGFloat)velocity {
     CGFloat height = [UIScreen mainScreen].bounds.size.height;
     BOOL open = LM18CanShowNotificationCenter() && LM18ShouldFinishNotificationCenterSwipe(distance, velocity, height);
-    if (open || self.presentation == LM18ControlCenterRevealing) {
-        [self trackRevealAtDistance:distance];
-        if (self.presentation == LM18ControlCenterRevealing) [self settleOpen:open velocity:velocity];
+    if (open && self.presentation == LM18ControlCenterHidden) {
+        [self beginRevealPresentationIfNeeded];
+    }
+    if (self.presentation == LM18ControlCenterRevealing) {
+        [self settleOpen:open velocity:velocity];
     } else if (![self isVisible]) {
         self.liveBackdropGeneration++;
         self.liveBackdropInFlight = NO;
@@ -1291,7 +1311,7 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.controls.userInteractionEnabled = NO;
     self.backdropImage.alpha = 0.0f;
     self.controls.alpha = 0.0f;
-    self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -32.0f);
+    self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -36.0f);
     self.presentation = LM18ControlCenterHidden;
     _progress = 0.0f;
     [self schedulePreparation];
@@ -1329,8 +1349,7 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         return;
     }
     [self setControlsRasterized:YES];
-    NSTimeInterval duration = 0.16 + 0.14 * remaining;
-    if ((open ? velocity : -velocity) >= 450.0f) duration = MIN(duration, 0.20);
+    NSTimeInterval duration = open ? (0.24 + 0.18 * remaining) : (0.20 + 0.14 * remaining);
     LM18SmoothAnimate(duration, ^{
         self.progress = target;
     }, complete);
@@ -1368,12 +1387,23 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 - (void)onDismissPan:(UIPanGestureRecognizer *)pan {
     if (pan.state == UIGestureRecognizerStateBegan) {
         self.presentation = LM18ControlCenterDraggingClose;
+        self.lastTrackTime = CACurrentMediaTime();
         [self setControlsRasterized:YES];
     }
     if (self.presentation != LM18ControlCenterDraggingClose) return;
     CGFloat height = self.window.bounds.size.height;
     CGFloat offset = [pan translationInView:self.window].y;
-    self.progress = 1.0f + offset / MAX(1.0f, height * 0.50f);
+    CGFloat rawTarget = MAX(0.0f, MIN(1.0f, 1.0f + offset / MAX(1.0f, height * 0.62f)));
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval dt = now - self.lastTrackTime;
+    self.lastTrackTime = now;
+    if (dt < 0.001) dt = 0.016;
+    if (dt > 0.05) dt = 0.05;
+    CGFloat maxStep = (CGFloat)(dt * 2.4);
+    CGFloat next = self.progress;
+    if (rawTarget < next) next = MAX(rawTarget, next - maxStep);
+    else next = MIN(rawTarget, next + maxStep * 1.4f);
+    self.progress = next;
     if (pan.state == UIGestureRecognizerStateEnded) {
         CGFloat velocity = [pan velocityInView:self.window].y;
         BOOL close = LM18ShouldFinishNotificationCenterSwipe(-offset, -velocity, height);
