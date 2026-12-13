@@ -20,6 +20,59 @@ static CGImageRef LM18CreateControlCenterScreenImage(void) {
     return capture ? capture() : NULL;
 }
 
+static UIImage *LM18BlurredControlCenterBackdrop(CGImageRef screen, CGSize targetAspect) {
+    if (!screen) return nil;
+    CGFloat aspect = (targetAspect.width > 1.0f) ? (targetAspect.height / targetAspect.width) : 1.5f;
+    size_t width = 44;
+    size_t height = (size_t)MAX(44.0f, floorf((float)(44.0f * aspect)));
+    size_t bytesPerRow = width * 4;
+    size_t bufSize = bytesPerRow * height;
+
+    void *inBuf = malloc(bufSize);
+    void *outBuf = malloc(bufSize);
+    if (!inBuf || !outBuf) {
+        if (inBuf) free(inBuf);
+        if (outBuf) free(outBuf);
+        return nil;
+    }
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(inBuf, width, height, 8, bytesPerRow, cs,
+                                             kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    if (!ctx) {
+        if (cs) CGColorSpaceRelease(cs);
+        free(inBuf);
+        free(outBuf);
+        return nil;
+    }
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+    CGFloat imgW = (CGFloat)CGImageGetWidth(screen);
+    CGFloat imgH = (CGFloat)CGImageGetHeight(screen);
+    CGFloat drawW = (CGFloat)width;
+    CGFloat drawH = (CGFloat)height;
+    CGFloat drawX = 0.0f;
+    CGFloat drawY = 0.0f;
+    if (imgW > 0.0f && imgH > 0.0f) {
+        CGFloat scale = MAX((CGFloat)width / imgW, (CGFloat)height / imgH);
+        drawW = imgW * scale;
+        drawH = imgH * scale;
+        drawX = ((CGFloat)width - drawW) * 0.5f;
+        drawY = ((CGFloat)height - drawH) * 0.5f;
+    }
+    CGContextDrawImage(ctx, CGRectMake(drawX, drawY, drawW, drawH), screen);
+    // Bake the dark frosted veil into the 44x66 bitmap so no full-screen shade overlay is needed.
+    CGContextSetRGBFillColor(ctx, 0.04f, 0.04f, 0.06f, 0.30f);
+    CGContextFillRect(ctx, CGRectMake(0.0f, 0.0f, (CGFloat)width, (CGFloat)height));
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+
+    UIImage *res = LM18BlurBuffer(inBuf, outBuf, width, height, bytesPerRow, 11);
+    free(inBuf);
+    free(outBuf);
+    return res;
+}
+
 typedef NS_ENUM(NSUInteger, LM18ControlCenterPresentation) {
     LM18ControlCenterHidden,
     LM18ControlCenterRevealing,
@@ -473,10 +526,14 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 @property (nonatomic, assign) CGFloat progress;
 @property (nonatomic, assign) NSUInteger transition;
 @property (nonatomic, assign) NSUInteger backdropGeneration;
+@property (nonatomic, assign) BOOL backdropCaptureInFlight;
+@property (nonatomic, strong) UIImage *pendingBackdropImage;
+@property (nonatomic, strong) AVCaptureDevice *cachedTorchDevice;
 - (BOOL)isVisible;
 - (BOOL)acceptsMediaUpdates;
 - (void)schedulePreparation;
 - (void)discardPreparedInterface;
+- (void)prepareReveal;
 - (void)trackRevealAtDistance:(CGFloat)distance;
 - (void)finishRevealAtDistance:(CGFloat)distance velocity:(CGFloat)velocity;
 - (void)cancelReveal;
@@ -624,18 +681,17 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.window.clipsToBounds = YES;
 
     self.backdrop = [[UIView alloc] initWithFrame:bounds];
-    self.backdrop.backgroundColor = [UIColor colorWithWhite:0.08f alpha:0.52f];
+    self.backdrop.backgroundColor = [UIColor colorWithWhite:0.06f alpha:0.62f];
     self.backdrop.userInteractionEnabled = NO;
     [self.window addSubview:self.backdrop];
     self.backdropImage = [[UIImageView alloc] initWithFrame:bounds];
-    self.backdropImage.contentMode = UIViewContentModeScaleAspectFill;
-    self.backdropImage.clipsToBounds = YES;
-    [self.backdrop addSubview:self.backdropImage];
-    UIView *shade = [[UIView alloc] initWithFrame:bounds];
-    shade.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.22f];
-    [self.backdrop addSubview:shade];
+    self.backdropImage.contentMode = UIViewContentModeScaleToFill;
+    self.backdropImage.userInteractionEnabled = NO;
+    self.backdropImage.hidden = YES;
+    [self.window addSubview:self.backdropImage];
 
     self.controls = [[UIView alloc] initWithFrame:bounds];
+    self.controls.layer.rasterizationScale = [UIScreen mainScreen].scale;
     UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onClose)];
     dismissTap.delegate = self;
     dismissTap.cancelsTouchesInView = NO;
@@ -747,10 +803,38 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.playPause = nil;
     self.next = nil;
     self.trackKey = nil;
+    self.pendingBackdropImage = nil;
+    self.cachedTorchDevice = nil;
+    self.backdropCaptureInFlight = NO;
+}
+
+- (void)setControlsRasterized:(BOOL)rasterized {
+    if (!self.controls) return;
+    if (self.controls.layer.shouldRasterize != rasterized) {
+        self.controls.layer.shouldRasterize = rasterized;
+    }
+}
+
+- (void)applyBackdropImageAnimated:(UIImage *)blur {
+    if (!blur || self.window.hidden) return;
+    self.pendingBackdropImage = nil;
+    self.backdropImage.image = blur;
+    self.backdropImage.alpha = 0.0f;
+    self.backdropImage.hidden = NO;
+    NSUInteger generation = self.backdropGeneration;
+    LM18SmoothAnimate(0.14, ^{
+        self.backdropImage.alpha = 1.0f;
+    }, ^(BOOL finished) {
+        if (self.backdropGeneration == generation && !self.backdropImage.hidden && self.presentation == LM18ControlCenterOpen) {
+            self.backdrop.hidden = YES;
+        }
+    });
 }
 
 - (void)captureBackdropForReveal {
     NSUInteger generation = ++self.backdropGeneration;
+    self.pendingBackdropImage = nil;
+    self.backdropCaptureInFlight = NO;
     CGImageRef screen = LM18CreateControlCenterScreenImage();
     if (!screen) return;
     if (CGImageGetWidth(screen) >= CGImageGetHeight(screen)) {
@@ -758,22 +842,44 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         return;
     }
 
+    self.backdropCaptureInFlight = YES;
     CGSize bounds = self.window.bounds.size;
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         @autoreleasepool {
-            UIImage *blur = LM18BlurredImageFromImage([UIImage imageWithCGImage:screen], bounds);
+            UIImage *blur = LM18BlurredControlCenterBackdrop(screen, bounds);
             CGImageRelease(screen);
-            if (!blur) return;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (self.backdropGeneration != generation || self.window.hidden) return;
-                if (self.presentation == LM18ControlCenterSettling && self.progress == 0.0f) return;
-                self.backdropImage.image = blur;
-                LM18SmoothAnimate(0.12, ^{
-                    self.backdropImage.alpha = 1.0f;
-                }, nil);
+                if (self.backdropGeneration != generation) return;
+                self.backdropCaptureInFlight = NO;
+                if (!blur) return;
+                if (self.presentation == LM18ControlCenterHidden) {
+                    if (gLM18NotificationSwipeRoute == LM18NotificationSwipeControlCenter) {
+                        self.pendingBackdropImage = blur;
+                    }
+                    return;
+                }
+                if (self.window.hidden
+                    || self.presentation == LM18ControlCenterDraggingClose
+                    || (self.presentation == LM18ControlCenterSettling && self.progress == 0.0f)) return;
+                if (self.presentation == LM18ControlCenterRevealing) {
+                    self.backdropImage.image = blur;
+                    self.backdropImage.alpha = self.progress;
+                    self.backdropImage.hidden = NO;
+                    self.backdrop.hidden = YES;
+                } else if (self.presentation == LM18ControlCenterSettling) {
+                    self.pendingBackdropImage = blur;
+                } else if (self.presentation == LM18ControlCenterOpen) {
+                    [self applyBackdropImageAnimated:blur];
+                }
             });
         }
     });
+}
+
+- (void)prepareReveal {
+    if (self.presentation != LM18ControlCenterHidden || !LM18CanShowNotificationCenter()) return;
+    [self buildInterfaceIfNeeded];
+    [self captureBackdropForReveal];
 }
 
 - (void)updateMusicWithTitle:(NSString *)title artist:(NSString *)artist trackKey:(NSString *)trackKey
@@ -815,8 +921,10 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 
 - (NSInteger)stateForControl:(LM18Control)control {
     if (control == LM18ControlFlashlight) {
-        AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
-        return device.hasTorch ? (device.torchMode == AVCaptureTorchModeOn) : -1;
+        if (!self.cachedTorchDevice) {
+            self.cachedTorchDevice = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        }
+        return self.cachedTorchDevice.hasTorch ? (self.cachedTorchDevice.torchMode == AVCaptureTorchModeOn) : -1;
     }
     if (control == LM18ControlCellular && [self.services stateForControl:LM18ControlAirplane] == 1) return -1;
     return [self.services stateForControl:control];
@@ -985,10 +1093,15 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 - (void)onClose { [self closeAnimated:YES]; }
 
 - (void)setProgress:(CGFloat)progress {
-    _progress = MAX(0.0f, MIN(1.0f, progress));
-    self.backdrop.alpha = _progress;
+    CGFloat clamped = MAX(0.0f, MIN(1.0f, progress));
+    if (clamped == _progress) return;
+    if (clamped > 0.0f && clamped < 1.0f && fabsf(_progress - clamped) < 0.002f) return;
+    _progress = clamped;
+    if (!self.backdrop.hidden) self.backdrop.alpha = _progress;
+    if (!self.backdropImage.hidden) self.backdropImage.alpha = _progress;
     self.controls.alpha = _progress;
-    self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -(1.0f - _progress) * 36.0f);
+    CGFloat ty = (_progress >= 1.0f) ? 0.0f : (roundf(-(1.0f - _progress) * 64.0f) * 0.5f);
+    self.controls.transform = CGAffineTransformMakeTranslation(0.0f, ty);
 }
 
 - (void)trackRevealAtDistance:(CGFloat)distance {
@@ -997,14 +1110,31 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         [self buildInterfaceIfNeeded];
         self.presentation = LM18ControlCenterRevealing;
         self.controls.userInteractionEnabled = NO;
-        self.progress = 0.0f;
-        self.backdropImage.alpha = 0.0f;
-        // Capture while the overlay window is still hidden.
-        [self captureBackdropForReveal];
+        _progress = 0.0f;
+        self.controls.alpha = 0.0f;
+        self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -32.0f);
+        if (self.pendingBackdropImage) {
+            self.backdropImage.image = self.pendingBackdropImage;
+            self.pendingBackdropImage = nil;
+            self.backdropImage.alpha = 0.0f;
+            self.backdropImage.hidden = NO;
+            self.backdrop.hidden = YES;
+        } else {
+            self.backdrop.hidden = NO;
+            self.backdrop.alpha = 0.0f;
+            self.backdropImage.hidden = YES;
+            self.backdropImage.alpha = 0.0f;
+            self.backdropImage.image = nil;
+            if (!self.backdropCaptureInFlight) {
+                // Capture while the overlay window is still hidden.
+                [self captureBackdropForReveal];
+            }
+        }
+        [self setControlsRasterized:YES];
         self.window.hidden = NO;
     }
     if (self.presentation == LM18ControlCenterRevealing) {
-        self.progress = distance / MAX(1.0f, self.window.bounds.size.height * 0.58f);
+        self.progress = distance / MAX(1.0f, self.window.bounds.size.height * 0.54f);
     }
 }
 
@@ -1015,13 +1145,22 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         [self trackRevealAtDistance:distance];
         if (self.presentation == LM18ControlCenterRevealing) [self settleOpen:open velocity:velocity];
     } else if (![self isVisible]) {
+        self.backdropGeneration++;
+        self.backdropCaptureInFlight = NO;
+        self.pendingBackdropImage = nil;
         [self schedulePreparation];
     }
 }
 
 - (void)cancelReveal {
-    if (self.presentation == LM18ControlCenterRevealing) [self settleOpen:NO velocity:0.0f];
-    else if (![self isVisible]) [self schedulePreparation];
+    if (self.presentation == LM18ControlCenterRevealing) {
+        [self settleOpen:NO velocity:0.0f];
+    } else if (![self isVisible]) {
+        self.backdropGeneration++;
+        self.backdropCaptureInFlight = NO;
+        self.pendingBackdropImage = nil;
+        [self schedulePreparation];
+    }
 }
 
 - (void)finishClosing {
@@ -1029,12 +1168,23 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.refreshTimer = nil;
     gLM18ControlCenterVolumeHUDUntil = 0.0;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshAfterToggle) object:nil];
+    [self setControlsRasterized:NO];
     self.window.hidden = YES;
     self.backdropGeneration++;
+    self.backdropCaptureInFlight = NO;
+    self.pendingBackdropImage = nil;
+    [self.backdrop.layer removeAllAnimations];
     [self.backdropImage.layer removeAllAnimations];
+    [self.controls.layer removeAllAnimations];
+    self.backdrop.hidden = NO;
+    self.backdrop.alpha = 0.0f;
+    self.backdropImage.hidden = YES;
+    self.backdropImage.alpha = 0.0f;
     self.backdropImage.image = nil;
+    self.controls.alpha = 0.0f;
+    self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -32.0f);
     self.presentation = LM18ControlCenterHidden;
-    self.progress = 0.0f;
+    _progress = 0.0f;
     [self schedulePreparation];
 }
 
@@ -1054,7 +1204,11 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
             return;
         }
         self.presentation = LM18ControlCenterOpen;
+        [self setControlsRasterized:NO];
         self.controls.userInteractionEnabled = YES;
+        if (self.pendingBackdropImage) {
+            [self applyBackdropImageAnimated:self.pendingBackdropImage];
+        }
         [self.services prepare];
         if ([self.statusBar respondsToSelector:@selector(forceUpdateData:)]) [self.statusBar forceUpdateData:YES];
         [self onRefresh:nil];
@@ -1065,9 +1219,9 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         complete(YES);
         return;
     }
-    CGFloat height = self.window.bounds.size.height;
-    NSTimeInterval duration = LM18NotificationCenterSettleDuration(height * remaining, height);
-    if ((open ? velocity : -velocity) >= 450.0f) duration = MIN(duration, 0.38);
+    [self setControlsRasterized:YES];
+    NSTimeInterval duration = 0.16 + 0.14 * remaining;
+    if ((open ? velocity : -velocity) >= 450.0f) duration = MIN(duration, 0.20);
     LM18SmoothAnimate(duration, ^{
         self.progress = target;
     }, complete);
@@ -1103,11 +1257,14 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 }
 
 - (void)onDismissPan:(UIPanGestureRecognizer *)pan {
-    if (pan.state == UIGestureRecognizerStateBegan) self.presentation = LM18ControlCenterDraggingClose;
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        self.presentation = LM18ControlCenterDraggingClose;
+        [self setControlsRasterized:YES];
+    }
     if (self.presentation != LM18ControlCenterDraggingClose) return;
     CGFloat height = self.window.bounds.size.height;
     CGFloat offset = [pan translationInView:self.window].y;
-    self.progress = 1.0f + offset / MAX(1.0f, height * 0.58f);
+    self.progress = 1.0f + offset / MAX(1.0f, height * 0.54f);
     if (pan.state == UIGestureRecognizerStateEnded) {
         CGFloat velocity = [pan velocityInView:self.window].y;
         BOOL close = LM18ShouldFinishNotificationCenterSwipe(-offset, -velocity, height);

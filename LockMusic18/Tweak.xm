@@ -6172,6 +6172,7 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     if (wantsControls) {
         [controller closeNotificationCenterAnimated:NO];
         gLM18NotificationSwipeRoute = LM18NotificationSwipeControlCenter;
+        [controller.controlCenter prepareReveal];
     } else {
         [controller.controlCenter closeAnimated:NO];
         gLM18NotificationSwipeRoute = LM18NotificationSwipeReveal;
