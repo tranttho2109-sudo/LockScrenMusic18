@@ -528,7 +528,6 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 @property (nonatomic, weak) id<LM18ControlCenterDelegate> delegate;
 @property (nonatomic, strong) LM18ControlCenterServices *services;
 @property (nonatomic, strong) UIWindow *window;
-@property (nonatomic, strong) UIView *panel;
 @property (nonatomic, strong) UIImageView *backdropImage;
 @property (nonatomic, strong) UIView *controls;
 @property (nonatomic, strong) UIStatusBar *statusBar;
@@ -550,7 +549,7 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 @property (nonatomic, copy) NSString *trackKey;
 @property (nonatomic, assign) double trackDuration;
 @property (nonatomic, assign) LM18ControlCenterPresentation presentation;
-@property (nonatomic, assign) CGFloat panelOffset;
+@property (nonatomic, assign) CGFloat progress;
 @property (nonatomic, assign) NSUInteger transition;
 @property (nonatomic, assign) NSUInteger backdropGeneration;
 @property (nonatomic, assign) BOOL backdropPreparing;
@@ -724,25 +723,22 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.window.opaque = NO;
     self.window.clipsToBounds = YES;
 
-    self.panel = [[UIView alloc] initWithFrame:bounds];
-    self.panel.opaque = YES;
-    self.panel.backgroundColor = [UIColor colorWithRed:0.07f green:0.08f blue:0.11f alpha:1.0f];
-    self.panel.userInteractionEnabled = NO;
-    [self.window addSubview:self.panel];
-
     self.backdropImage = [[UIImageView alloc] initWithFrame:bounds];
-    self.backdropImage.opaque = YES;
+    self.backdropImage.opaque = NO;
     self.backdropImage.contentMode = UIViewContentModeScaleToFill;
     self.backdropImage.userInteractionEnabled = NO;
     self.backdropImage.image = self.cachedBackdropImage;
-    [self.panel addSubview:self.backdropImage];
+    self.backdropImage.backgroundColor = self.cachedBackdropImage ? [UIColor clearColor]
+                                                                  : [UIColor colorWithRed:0.07f green:0.08f blue:0.11f alpha:0.86f];
+    [self.window addSubview:self.backdropImage];
 
     self.controls = [[UIView alloc] initWithFrame:bounds];
+    self.controls.layer.rasterizationScale = 1.0f;
     UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onClose)];
     dismissTap.delegate = self;
     dismissTap.cancelsTouchesInView = NO;
     [self.controls addGestureRecognizer:dismissTap];
-    [self.panel addSubview:self.controls];
+    [self.window addSubview:self.controls];
     [self addPowerButtonAt:CGRectMake(margin - 6.0f, 8.0f, 44.0f, 44.0f) icon:LM18ControlIconRespring title:@"Respring" control:LM18ControlRespring];
     [self addPowerButtonAt:CGRectMake(width - margin - 38.0f, 8.0f, 44.0f, 44.0f) icon:LM18ControlIconPower
         title:LM18ControlText(@"T\u1eaft ngu\u1ed3n", @"Power off") control:LM18ControlPower];
@@ -833,7 +829,6 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(prepareIfIdle:) object:nil];
     if ([self isVisible]) return;
     self.window = nil;
-    self.panel = nil;
     self.backdropImage = nil;
     self.controls = nil;
     self.statusBar = nil;
@@ -856,12 +851,10 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.cachedTorchDevice = nil;
 }
 
-- (void)setSlidersRasterized:(BOOL)rasterized {
-    if (self.brightness.track && self.brightness.track.layer.shouldRasterize != rasterized) {
-        self.brightness.track.layer.shouldRasterize = rasterized;
-    }
-    if (self.volume.track && self.volume.track.layer.shouldRasterize != rasterized) {
-        self.volume.track.layer.shouldRasterize = rasterized;
+- (void)setControlsRasterized:(BOOL)rasterized {
+    if (!self.controls) return;
+    if (self.controls.layer.shouldRasterize != rasterized) {
+        self.controls.layer.shouldRasterize = rasterized;
     }
 }
 
@@ -883,7 +876,10 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
                 self.backdropPreparing = NO;
                 if (!blur) return;
                 self.cachedBackdropImage = blur;
-                if (self.backdropImage) self.backdropImage.image = blur;
+                if (self.backdropImage) {
+                    self.backdropImage.image = blur;
+                    self.backdropImage.backgroundColor = [UIColor clearColor];
+                }
             });
         }
     });
@@ -1109,11 +1105,15 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 - (void)onNext { if (self.trackKey) [self.delegate cardDidTapNext:nil]; }
 - (void)onClose { [self closeAnimated:YES]; }
 
-- (void)setPanelOffset:(CGFloat)offset {
-    CGFloat height = self.window.bounds.size.height;
-    CGFloat clamped = MAX(-height, MIN(0.0f, offset));
-    _panelOffset = clamped;
-    self.panel.transform = CGAffineTransformMakeTranslation(0.0f, clamped);
+- (void)setProgress:(CGFloat)progress {
+    CGFloat clamped = MAX(0.0f, MIN(1.0f, progress));
+    if (clamped == _progress) return;
+    if (clamped > 0.0f && clamped < 1.0f && fabsf(_progress - clamped) < 0.002f) return;
+    _progress = clamped;
+    self.backdropImage.alpha = _progress;
+    self.controls.alpha = _progress;
+    CGFloat ty = (_progress >= 1.0f) ? 0.0f : -(1.0f - _progress) * 32.0f;
+    self.controls.transform = CGAffineTransformMakeTranslation(0.0f, ty);
 }
 
 - (void)trackRevealAtDistance:(CGFloat)distance {
@@ -1123,17 +1123,19 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         [self prepareCachedBackdropIfNeeded];
         if (self.cachedBackdropImage && self.backdropImage.image != self.cachedBackdropImage) {
             self.backdropImage.image = self.cachedBackdropImage;
+            self.backdropImage.backgroundColor = [UIColor clearColor];
         }
         self.presentation = LM18ControlCenterRevealing;
-        self.panel.userInteractionEnabled = NO;
-        [self setSlidersRasterized:YES];
-        CGFloat height = self.window.bounds.size.height;
-        self.panelOffset = -height;
+        self.controls.userInteractionEnabled = NO;
+        _progress = 0.0f;
+        self.backdropImage.alpha = 0.0f;
+        self.controls.alpha = 0.0f;
+        self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -32.0f);
+        [self setControlsRasterized:YES];
         self.window.hidden = NO;
     }
     if (self.presentation == LM18ControlCenterRevealing) {
-        CGFloat height = self.window.bounds.size.height;
-        self.panelOffset = distance - height;
+        self.progress = distance / MAX(1.0f, self.window.bounds.size.height * 0.50f);
     }
 }
 
@@ -1161,26 +1163,28 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
     self.refreshTimer = nil;
     gLM18ControlCenterVolumeHUDUntil = 0.0;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshAfterToggle) object:nil];
-    [self setSlidersRasterized:NO];
+    [self setControlsRasterized:NO];
     self.window.hidden = YES;
-    [self.panel.layer removeAllAnimations];
-    CGFloat height = self.window.bounds.size.height;
-    self.panel.userInteractionEnabled = NO;
-    self.panelOffset = -height;
+    [self.backdropImage.layer removeAllAnimations];
+    [self.controls.layer removeAllAnimations];
+    self.controls.userInteractionEnabled = NO;
+    self.backdropImage.alpha = 0.0f;
+    self.controls.alpha = 0.0f;
+    self.controls.transform = CGAffineTransformMakeTranslation(0.0f, -32.0f);
     self.presentation = LM18ControlCenterHidden;
+    _progress = 0.0f;
     [self schedulePreparation];
 }
 
 - (void)settleOpen:(BOOL)open velocity:(CGFloat)velocity {
     self.presentation = LM18ControlCenterSettling;
-    self.panel.userInteractionEnabled = NO;
+    self.controls.userInteractionEnabled = NO;
     [self.refreshTimer invalidate];
     self.refreshTimer = nil;
 
     NSUInteger transition = ++self.transition;
-    CGFloat height = self.window.bounds.size.height;
-    CGFloat target = open ? 0.0f : -height;
-    CGFloat distance = fabsf(target - self.panelOffset);
+    CGFloat target = open ? 1.0f : 0.0f;
+    CGFloat remaining = fabsf(target - self.progress);
     void (^complete)(BOOL) = ^(BOOL finished) {
         if (self.transition != transition) return;
         if (!open || !LM18CanShowNotificationCenter()) {
@@ -1188,24 +1192,23 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
             return;
         }
         self.presentation = LM18ControlCenterOpen;
-        [self setSlidersRasterized:NO];
-        self.panel.userInteractionEnabled = YES;
+        [self setControlsRasterized:NO];
+        self.controls.userInteractionEnabled = YES;
         [self.services prepare];
         if ([self.statusBar respondsToSelector:@selector(forceUpdateData:)]) [self.statusBar forceUpdateData:YES];
         [self onRefresh:nil];
         self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(onRefresh:) userInfo:nil repeats:YES];
     };
-    if (distance <= 0.5f) {
-        self.panelOffset = target;
+    if (remaining <= 0.003f) {
+        self.progress = target;
         complete(YES);
         return;
     }
-    [self setSlidersRasterized:YES];
-    CGFloat fraction = MIN(1.0f, distance / MAX(1.0f, height));
-    NSTimeInterval duration = 0.16 + 0.18 * fraction;
-    if ((open ? velocity : -velocity) >= 450.0f) duration = MIN(duration, 0.22);
+    [self setControlsRasterized:YES];
+    NSTimeInterval duration = 0.16 + 0.14 * remaining;
+    if ((open ? velocity : -velocity) >= 450.0f) duration = MIN(duration, 0.20);
     LM18SmoothAnimate(duration, ^{
-        self.panelOffset = target;
+        self.progress = target;
     }, complete);
 }
 
@@ -1218,7 +1221,8 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
         [self settleOpen:NO velocity:0.0f];
     } else {
         self.transition++;
-        [self.panel.layer removeAllAnimations];
+        [self.backdropImage.layer removeAllAnimations];
+        [self.controls.layer removeAllAnimations];
         [self finishClosing];
     }
 }
@@ -1240,12 +1244,12 @@ static UIImage *LM18DrawControlIcon(LM18ControlIcon icon, CGFloat size, UIColor 
 - (void)onDismissPan:(UIPanGestureRecognizer *)pan {
     if (pan.state == UIGestureRecognizerStateBegan) {
         self.presentation = LM18ControlCenterDraggingClose;
-        [self setSlidersRasterized:YES];
+        [self setControlsRasterized:YES];
     }
     if (self.presentation != LM18ControlCenterDraggingClose) return;
     CGFloat height = self.window.bounds.size.height;
     CGFloat offset = [pan translationInView:self.window].y;
-    self.panelOffset = offset;
+    self.progress = 1.0f + offset / MAX(1.0f, height * 0.50f);
     if (pan.state == UIGestureRecognizerStateEnded) {
         CGFloat velocity = [pan velocityInView:self.window].y;
         BOOL close = LM18ShouldFinishNotificationCenterSwipe(-offset, -velocity, height);
