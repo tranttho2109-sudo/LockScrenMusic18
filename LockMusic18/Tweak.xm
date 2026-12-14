@@ -722,6 +722,7 @@ static UIColor *gLM18ClockColor = nil;
 static UIColor *gLM18WidgetColor = nil;
 static CGFloat gLM18ClockAlpha = 0.97f;
 static CGFloat gLM18ClockPlumpness = 0.0f;
+static BOOL gLM18UseCircleWidgets = NO;
 
 static UIColor *LM18ColorFromHexString(NSString *hex) {
     if (!hex || ![hex isKindOfClass:[NSString class]]) return nil;
@@ -782,6 +783,14 @@ static void LM18ReloadUserPreferences(void) {
         widColor = LM18ColorFromHexString(widPreset);
     }
     gLM18WidgetColor = widColor ? widColor : gLM18ClockColor;
+
+    NSString *rightStyle = [prefs objectForKey:@"rightWidgetStyle"];
+    gLM18UseCircleWidgets = ([rightStyle isKindOfClass:[NSString class]] && [rightStyle isEqualToString:@"twoCircles"]);
+}
+
+static BOOL LM18ShouldUseCircleWidgets(void) {
+    if (!gLM18ClockColor) LM18ReloadUserPreferences();
+    return gLM18UseCircleWidgets;
 }
 
 static UIColor *LM18CurrentClockColor(CGFloat alphaMult) {
@@ -967,6 +976,31 @@ static UIImage *LM18WeatherIconForCode(int code) {
     UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     return img;
+}
+
+static NSString *LM18WeatherConditionTextForCode(int code) {
+    BOOL vi = LM18IsVietnamese();
+    if (code >= 0 && code <= 2) return vi ? @"B\u00e3o" : @"Storm";
+    if (code == 3 || code == 4 || (code >= 37 && code <= 39) || code == 45 || code == 47) {
+        return vi ? @"C\u00f3 gi\u00f4ng" : @"Thunderstorms";
+    }
+    if ((code >= 5 && code <= 7) || (code >= 13 && code <= 18) || code == 35 || (code >= 41 && code <= 43) || code == 46) {
+        return vi ? @"C\u00f3 tuy\u1ebft" : @"Snow";
+    }
+    if (code == 8 || code == 9) return vi ? @"M\u01b0a ph\u00f9n" : @"Drizzle";
+    if ((code >= 10 && code <= 12) || code == 40) return vi ? @"C\u00f3 m\u01b0a" : @"Rain";
+    if (code == 19) return vi ? @"C\u00f3 b\u1ee5i" : @"Dust";
+    if (code >= 20 && code <= 22) return vi ? @"S\u01b0\u01a1ng m\u00f9" : @"Foggy";
+    if (code == 23 || code == 24) return vi ? @"C\u00f3 gi\u00f3" : @"Windy";
+    if (code == 25) return vi ? @"Tr\u1eddi l\u1ea1nh" : @"Cold";
+    if (code == 26) return vi ? @"Nhi\u1ec1u m\u00e2y" : @"Cloudy";
+    if (code == 27 || code == 28 || code == 29 || code == 30 || code == 44) {
+        return vi ? @"C\u00f3 m\u00e2y" : @"Partly Cloudy";
+    }
+    if (code == 31 || code == 33) return vi ? @"Tr\u1eddi quang" : @"Clear";
+    if (code == 32 || code == 34) return vi ? @"Tr\u1eddi n\u1eafng" : @"Sunny";
+    if (code == 36) return vi ? @"Tr\u1eddi n\u00f3ng" : @"Hot";
+    return vi ? @"C\u00f3 m\u00e2y" : @"Cloudy";
 }
 
 static UIImage *LM18PlayIconImage(void) {
@@ -1758,6 +1792,11 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, strong) UIView *hiLoCircle;
 @property (nonatomic, strong) UILabel *hiLoTopLabel;
 @property (nonatomic, strong) UILabel *hiLoBotLabel;
+@property (nonatomic, strong) UIView *weatherRectBlock;
+@property (nonatomic, strong) UIImageView *rectWeatherIcon;
+@property (nonatomic, strong) UILabel *rectTempLabel;
+@property (nonatomic, strong) UILabel *rectCondLabel;
+@property (nonatomic, strong) UILabel *rectHiLoLabel;
 - (void)refreshWidgets;
 - (void)applyThemeColors;
 @end
@@ -1850,6 +1889,46 @@ static NSString *LM18LoadCustomClockFontName(void) {
         if (!self.hiLoBotLabel.font) self.hiLoBotLabel.font = [UIFont systemFontOfSize:9.5f];
         [self.hiLoCircle addSubview:self.hiLoBotLabel];
 
+        // Widget 2/3 Alt (Default): Borderless rectangular iOS 18 Weather block (Icon + Temp / Condition / C:.. T:..)
+        self.weatherRectBlock = [[UIView alloc] initWithFrame:CGRectZero];
+        self.weatherRectBlock.backgroundColor = [UIColor clearColor];
+        [self addSubview:self.weatherRectBlock];
+
+        self.rectWeatherIcon = [[UIImageView alloc] initWithImage:LM18WeatherIconForCode(26)];
+        self.rectWeatherIcon.contentMode = UIViewContentModeScaleAspectFit;
+        [self.weatherRectBlock addSubview:self.rectWeatherIcon];
+
+        self.rectTempLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.rectTempLabel.backgroundColor = [UIColor clearColor];
+        self.rectTempLabel.textColor = [UIColor whiteColor];
+        self.rectTempLabel.shadowColor = textShadow;
+        self.rectTempLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        self.rectTempLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:14.0f];
+        if (!self.rectTempLabel.font) self.rectTempLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+        [self.weatherRectBlock addSubview:self.rectTempLabel];
+
+        self.rectCondLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.rectCondLabel.backgroundColor = [UIColor clearColor];
+        self.rectCondLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.95f];
+        self.rectCondLabel.shadowColor = textShadow;
+        self.rectCondLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        self.rectCondLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:12.0f];
+        if (!self.rectCondLabel.font) self.rectCondLabel.font = [UIFont systemFontOfSize:12.0f];
+        self.rectCondLabel.adjustsFontSizeToFitWidth = YES;
+        self.rectCondLabel.minimumScaleFactor = 0.80f;
+        [self.weatherRectBlock addSubview:self.rectCondLabel];
+
+        self.rectHiLoLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        self.rectHiLoLabel.backgroundColor = [UIColor clearColor];
+        self.rectHiLoLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.88f];
+        self.rectHiLoLabel.shadowColor = textShadow;
+        self.rectHiLoLabel.shadowOffset = CGSizeMake(0.0f, 1.0f);
+        self.rectHiLoLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:11.5f];
+        if (!self.rectHiLoLabel.font) self.rectHiLoLabel.font = [UIFont systemFontOfSize:11.5f];
+        self.rectHiLoLabel.adjustsFontSizeToFitWidth = YES;
+        self.rectHiLoLabel.minimumScaleFactor = 0.80f;
+        [self.weatherRectBlock addSubview:self.rectHiLoLabel];
+
         [self refreshWidgets];
     }
     return self;
@@ -1881,6 +1960,19 @@ static NSString *LM18LoadCustomClockFontName(void) {
     self.hiLoCircle.layer.cornerRadius = circD * 0.5f;
     self.hiLoTopLabel.frame = CGRectMake(2.0f, 9.0f, circD - 4.0f, 20.0f);
     self.hiLoBotLabel.frame = CGRectMake(2.0f, 30.0f, circD - 4.0f, 13.0f);
+
+    CGFloat rectW = 132.0f;
+    CGFloat rectX = w - sidePad - rectW;
+    self.weatherRectBlock.frame = CGRectMake(rectX, 3.0f, rectW, 48.0f);
+    self.rectWeatherIcon.frame = CGRectMake(0.0f, 1.5f, 18.0f, 15.0f);
+    self.rectTempLabel.frame = CGRectMake(22.0f, 0.5f, rectW - 22.0f, 17.0f);
+    self.rectCondLabel.frame = CGRectMake(0.0f, 18.5f, rectW, 15.0f);
+    self.rectHiLoLabel.frame = CGRectMake(0.0f, 34.0f, rectW, 14.0f);
+
+    BOOL useCircles = LM18ShouldUseCircleWidgets();
+    self.weatherCircle.hidden = !useCircles;
+    self.hiLoCircle.hidden = !useCircles;
+    self.weatherRectBlock.hidden = useCircles;
 
     [self updateBatteryBarFill];
 }
@@ -1927,6 +2019,9 @@ static NSString *LM18LoadCustomClockFontName(void) {
     self.weatherTempLabel.textColor = LM18CurrentWidgetColor(1.0f);
     self.hiLoTopLabel.textColor = LM18CurrentWidgetColor(0.98f);
     self.hiLoBotLabel.textColor = LM18CurrentWidgetColor(0.80f);
+    self.rectTempLabel.textColor = LM18CurrentWidgetColor(1.0f);
+    self.rectCondLabel.textColor = LM18CurrentWidgetColor(0.95f);
+    self.rectHiLoLabel.textColor = LM18CurrentWidgetColor(0.88f);
 }
 
 - (void)updateBatteryBarFill {
@@ -1966,22 +2061,38 @@ static NSString *LM18LoadCustomClockFontName(void) {
     int condCode = 26;
     BOOL gotWeather = LM18ReadWeatherData(&tempStr, &hiStr, &loStr, &condCode);
 
-    // Circle 1: Live Weather Icon + Day of Week (matches reference "TH 4" + cloud/rain icon!)
-    self.weatherIcon.hidden = NO;
-    self.weatherIcon.image = LM18WeatherIconForCode(condCode);
-    self.weatherTempLabel.text = wdShort;
+    BOOL useCircles = LM18ShouldUseCircleWidgets();
+    self.weatherCircle.hidden = !useCircles;
+    self.hiLoCircle.hidden = !useCircles;
+    self.weatherRectBlock.hidden = useCircles;
 
-    // Circle 2: Live Temperature (prominent) + High/Low underneath!
+    // Circle 1: Live Weather Icon + Day of Week (matches reference "TH 4" + cloud/rain icon!)
+    UIImage *wIcon = LM18WeatherIconForCode(condCode);
+    self.weatherIcon.hidden = NO;
+    self.weatherIcon.image = wIcon;
+    self.weatherTempLabel.text = wdShort;
+    self.rectWeatherIcon.image = wIcon;
+
+    // Circle 2 + Borderless Weather Block: Live Temperature + Condition + High/Low!
     if (gotWeather && tempStr.length > 0) {
         self.hiLoTopLabel.text = tempStr;
+        self.rectTempLabel.text = tempStr;
+        self.rectCondLabel.text = LM18WeatherConditionTextForCode(condCode);
         if (hiStr.length > 0 && loStr.length > 0) {
             self.hiLoBotLabel.text = [NSString stringWithFormat:@"%@/%@", hiStr, loStr];
+            self.rectHiLoLabel.text = LM18IsVietnamese()
+                ? [NSString stringWithFormat:@"C:%@ T:%@", hiStr, loStr]
+                : [NSString stringWithFormat:@"H:%@ L:%@", hiStr, loStr];
         } else {
             self.hiLoBotLabel.text = @"\u00b0C";
+            self.rectHiLoLabel.text = LM18IsVietnamese() ? @"C:--\u00b0 T:--\u00b0" : @"H:--\u00b0 L:--\u00b0";
         }
     } else {
         self.hiLoTopLabel.text = @"--\u00b0";
         self.hiLoBotLabel.text = @"\u00b0C";
+        self.rectTempLabel.text = @"--\u00b0";
+        self.rectCondLabel.text = LM18IsVietnamese() ? @"Th\u1eddi ti\u1ebft" : @"Weather";
+        self.rectHiLoLabel.text = LM18IsVietnamese() ? @"C:--\u00b0 T:--\u00b0" : @"H:--\u00b0 L:--\u00b0";
         // Retry briefly in case Weather.framework just triggered an async WeatherX update
         __weak LM18WidgetsRowView *weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1992,11 +2103,20 @@ static NSString *LM18LoadCustomClockFontName(void) {
             NSString *l2 = nil;
             int cc2 = 26;
             if (LM18ReadWeatherData(&t2, &h2, &l2, &cc2) && t2.length > 0) {
-                ss.weatherIcon.image = LM18WeatherIconForCode(cc2);
+                UIImage *wIcon2 = LM18WeatherIconForCode(cc2);
+                ss.weatherIcon.image = wIcon2;
+                ss.rectWeatherIcon.image = wIcon2;
                 ss.hiLoTopLabel.text = t2;
+                ss.rectTempLabel.text = t2;
+                ss.rectCondLabel.text = LM18WeatherConditionTextForCode(cc2);
                 ss.hiLoBotLabel.text = (h2.length > 0 && l2.length > 0)
                     ? [NSString stringWithFormat:@"%@/%@", h2, l2]
                     : @"\u00b0C";
+                ss.rectHiLoLabel.text = (h2.length > 0 && l2.length > 0)
+                    ? (LM18IsVietnamese()
+                        ? [NSString stringWithFormat:@"C:%@ T:%@", h2, l2]
+                        : [NSString stringWithFormat:@"H:%@ L:%@", h2, l2])
+                    : (LM18IsVietnamese() ? @"C:--\u00b0 T:--\u00b0" : @"H:--\u00b0 L:--\u00b0");
             }
         });
     }

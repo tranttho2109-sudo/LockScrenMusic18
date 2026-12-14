@@ -128,6 +128,40 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
+			<string>Bố cục Widget bên phải</string>
+			<key>footerText</key>
+			<string>Đổi ngay lập tức không cần Respring giữa khung thời tiết chi tiết kiểu mới và 2 ô tròn kiểu cũ.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkListCell</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>defaults</key>
+			<string>com.solidglass.lockmusic18</string>
+			<key>key</key>
+			<string>rightWidgetStyle</string>
+			<key>default</key>
+			<string>weatherRect</string>
+			<key>label</key>
+			<string>Kiểu widget</string>
+			<key>PostNotification</key>
+			<string>com.solidglass.lockmusic18/prefsChanged</string>
+			<key>validValues</key>
+			<array>
+				<string>weatherRect</string>
+				<string>twoCircles</string>
+			</array>
+			<key>validTitles</key>
+			<array>
+				<string>Thời tiết chi tiết (Mới)</string>
+				<string>2 biểu tượng tròn (Cũ)</string>
+			</array>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
 			<string>Màu chữ &amp; Icon Widget</string>
 			<key>footerText</key>
 			<string>Mặc định đồng bộ theo màu đồng hồ. Có thể chọn màu riêng cho widget pin, thời tiết và nhiệt độ.</string>

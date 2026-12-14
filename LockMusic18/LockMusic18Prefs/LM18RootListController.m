@@ -195,6 +195,11 @@ static void LM18PrefsNotifySpringBoard(void) {
 
     self.previewDateLabel.textColor = [clkColor colorWithAlphaComponent:alpha * 0.96f];
     self.previewWidgetLabel.textColor = widColor;
+    NSString *rightStyle = [prefs objectForKey:@"rightWidgetStyle"];
+    BOOL useCircles = ([rightStyle isKindOfClass:[NSString class]] && [rightStyle isEqualToString:@"twoCircles"]);
+    self.previewWidgetLabel.text = useCircles
+        ? @"79%   \u2022   T2   \u2022   28\u00b0"
+        : @"79%   \u2022   22\u00b0 C\u00f3 m\u00e2y  C:22\u00b0 T:18\u00b0";
     self.previewMetaLabel.text = [NSString stringWithFormat:@"\u0110\u1ed9 r\u00f5: %d%%   \u2022   \u0110\u1ed9 ph\u00ecnh: %d%%",
                                   (int)lroundf((float)(alpha * 100.0f)),
                                   (int)lroundf((float)(plump * 100.0f))];
@@ -266,6 +271,7 @@ static void LM18PrefsNotifySpringBoard(void) {
     [prefs setObject:[NSNumber numberWithFloat:0.0f] forKey:@"clockPlumpness"];
     [prefs setObject:@"sync" forKey:@"widgetColorPreset"];
     [prefs setObject:@"#FFFFFF" forKey:@"widgetCustomHex"];
+    [prefs setObject:@"weatherRect" forKey:@"rightWidgetStyle"];
     [prefs writeToFile:kLM18PrefsPath atomically:YES];
 
     [self reloadSpecifiers];
