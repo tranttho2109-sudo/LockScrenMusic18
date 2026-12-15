@@ -150,6 +150,7 @@ struct __GSEvent;
 @interface SBAwayBulletinListController : NSObject
 - (id)unlockActionContext;
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned)feed;
+- (void)observer:(id)observer removeBulletin:(id)bulletin;
 - (void)observer:(id)observer modifyBulletin:(id)bulletin;
 @end
 
@@ -171,6 +172,15 @@ struct __GSEvent;
 - (NSDate *)date;
 - (NSDate *)recencyDate;
 - (NSDate *)lastInterruptDate;
+- (id)defaultAction;
+- (id)alternateAction;
+- (id)snoozeAction;
+- (NSArray *)buttons;
+- (id)responseForDefaultAction;
+- (id)responseForAcknowledgeAction;
+- (id)responseForSnoozeAction;
+- (id)responseForAlternateAction;
+- (id)responseForButtonActionAtIndex:(NSUInteger)index;
 @end
 
 @interface SBBulletinListController : NSObject
@@ -209,10 +219,30 @@ struct __GSEvent;
 
 @interface LM18BBObserverStub : NSObject
 - (void)clearBulletins:(NSSet *)bulletins inSection:(NSString *)sectionID;
+- (void)sendResponse:(id)response;
+@end
+
+@interface LM18AlertItemStub : NSObject
+- (UIAlertView *)alertSheet;
+- (id)bulletin;
+- (id)application;
+- (void)performUnlockAction;
+- (void)dismiss:(int)reason;
+@end
+
+@interface LM18BulletinSoundControllerStub : NSObject
++ (id)sharedInstance;
++ (id)sharedInstanceIfExists;
+- (void)killSoundForBulletin:(id)bulletin;
+- (void)killSounds;
 @end
 
 @interface SBAlertItemsController : NSObject
++ (id)sharedInstance;
++ (id)sharedInstanceIfExists;
 - (void)activateAlertItem:(id)item;
+- (void)deactivateAlertItem:(id)item;
+- (void)deactivateAlertItem:(id)item reason:(int)reason;
 @end
 
 @interface SBAwayController : NSObject
@@ -2932,7 +2962,30 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, strong) UIImage *cachedArtBlur;
 @property (nonatomic, copy) NSString *pendingLaunchBundleID;
 @property (nonatomic, assign) BOOL observersRegistered;
+// iOS 18 Full-Screen Lock Screen Alarm / Timer Overlay
+@property (nonatomic, strong) UIWindow *alarmWindow;
+@property (nonatomic, strong) UIImageView *alarmBackdropView;
+@property (nonatomic, strong) UIView *alarmDimView;
+@property (nonatomic, strong) UIImageView *alarmIconView;
+@property (nonatomic, strong) UILabel *alarmTimeLabel;
+@property (nonatomic, strong) UILabel *alarmTitleLabel;
+@property (nonatomic, strong) UIButton *alarmSnoozeButton;
+@property (nonatomic, strong) UIButton *alarmStopButton;
+@property (nonatomic, strong) NSTimer *alarmClockTimer;
+@property (nonatomic, assign) BOOL alarmActive;
+@property (nonatomic, assign) BOOL alarmCanSnooze;
+@property (nonatomic, assign) NSInteger alarmSnoozeButtonIndex;
+@property (nonatomic, assign) NSInteger alarmStopButtonIndex;
+@property (nonatomic, strong) id activeAlarmAlertItem;
+@property (nonatomic, strong) id activeAlarmBulletin;
+@property (nonatomic, strong) id activeAlarmObserver;
+@property (nonatomic, copy) NSString *activeAlarmBulletinID;
 + (LM18LockController *)sharedController;
+- (void)handleAlarmBulletinAdded:(id)bulletin observer:(id)observer;
+- (void)handleAlarmBulletinRemoved:(id)bulletin;
+- (void)handleAlarmAlertItemActivated:(id)item;
+- (void)handleAlarmAlertItemDeactivated:(id)item;
+- (void)dismissAlarmOverlayAnimated:(BOOL)animated;
 - (BOOL)isUnlockSuppressed;
 - (void)attachToAwayView:(SBAwayView *)awayView;
 - (void)layoutForAwayView:(SBAwayView *)awayView;
@@ -5748,6 +5801,9 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
 }
 
 - (void)handleUnlocked {
+    if (self.alarmActive) {
+        [self dismissAlarmOverlayAnimated:NO];
+    }
     NSString *pendingID = [self.pendingLaunchBundleID copy];
     self.pendingLaunchBundleID = nil;
     [self handleUnlockStarting];
@@ -5776,6 +5832,622 @@ static UIImage *LM18NowPlayingArtwork(MPMediaItem *item, NSData *data) {
     } else {
         self.forceShowCard = YES;
         [self refreshNowPlayingAnimated:YES];
+    }
+}
+
+#pragma mark - iOS 18 Lock Screen Alarm & Timer Overlay
+
+static BOOL LM18IsDeviceLocked(void) {
+    Class acCls = NSClassFromString(@"SBAwayController");
+    if (acCls && [acCls respondsToSelector:@selector(sharedAwayControllerIfExists)]) {
+        SBAwayController *ac = [acCls sharedAwayControllerIfExists];
+        if (ac && [ac respondsToSelector:@selector(isLocked)]) {
+            return [ac isLocked];
+        }
+    }
+    return NO;
+}
+
+static NSString *LM18BulletinSectionID(id bulletin) {
+    if (!bulletin) return nil;
+    if ([bulletin respondsToSelector:@selector(sectionID)]) {
+        NSString *s = [(LM18BulletinStub *)bulletin sectionID];
+        if ([s isKindOfClass:[NSString class]] && s.length > 0) return s;
+    }
+    if ([bulletin respondsToSelector:@selector(section)]) {
+        NSString *s = [(LM18BulletinStub *)bulletin section];
+        if ([s isKindOfClass:[NSString class]] && s.length > 0) return s;
+    }
+    return nil;
+}
+
+static NSString *LM18BulletinUniqueID(id bulletin) {
+    if (!bulletin) return nil;
+    if ([bulletin respondsToSelector:@selector(bulletinID)]) {
+        NSString *bid = [(LM18BulletinStub *)bulletin bulletinID];
+        if ([bid isKindOfClass:[NSString class]] && bid.length > 0) return bid;
+    }
+    if ([bulletin respondsToSelector:@selector(recordID)]) {
+        NSString *rid = [(LM18BulletinStub *)bulletin recordID];
+        if ([rid isKindOfClass:[NSString class]] && rid.length > 0) return rid;
+    }
+    return nil;
+}
+
+static BOOL LM18IsClockAlarmBulletin(id bulletin) {
+    NSString *sec = LM18BulletinSectionID(bulletin);
+    return (sec && [sec isEqualToString:@"com.apple.mobiletimer"]);
+}
+
+static id LM18BulletinFromAlertItem(id item) {
+    if (!item) return nil;
+    if ([item respondsToSelector:@selector(bulletin)]) {
+        id b = [(LM18AlertItemStub *)item bulletin];
+        if (b) return b;
+    }
+    @try {
+        id b = [item valueForKey:@"_bulletin"];
+        if (b) return b;
+    } @catch (NSException *e) {
+    }
+    return nil;
+}
+
+static BOOL LM18IsClockAlarmAlertItem(id item) {
+    if (!item) return NO;
+    id bul = LM18BulletinFromAlertItem(item);
+    if (LM18IsClockAlarmBulletin(bul)) return YES;
+    NSString *cls = NSStringFromClass([item class]);
+    if (cls &&
+        ([cls rangeOfString:@"ClockAlert" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+         [cls rangeOfString:@"AlarmAlert" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+         [cls rangeOfString:@"TimerAlert" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+         [cls rangeOfString:@"MobileTimer" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+        return YES;
+    }
+    if ([item respondsToSelector:@selector(application)]) {
+        id app = [(LM18AlertItemStub *)item application];
+        if (app && [app respondsToSelector:@selector(displayIdentifier)]) {
+            NSString *did = [(SBApplication *)app displayIdentifier];
+            if ([did isKindOfClass:[NSString class]] && [did isEqualToString:@"com.apple.mobiletimer"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL LM18TextMatchesAny(NSString *text, NSArray *keywords) {
+    if (![text isKindOfClass:[NSString class]] || text.length == 0) return NO;
+    NSString *low = [text lowercaseString];
+    for (NSString *kw in keywords) {
+        if ([low rangeOfString:kw].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static UIImage *LM18RenderAlarmBellIcon(CGFloat side) {
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (ctx) {
+        CGFloat s = side / 28.0f;
+        CGContextScaleCTM(ctx, s, s);
+        UIColor *orange = [UIColor colorWithRed:1.0f green:0.624f blue:0.039f alpha:1.0f];
+        [orange setStroke];
+        [orange setFill];
+        CGContextSetLineWidth(ctx, 2.2f);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+
+        // Main clock circle
+        CGContextStrokeEllipseInRect(ctx, CGRectMake(5.0f, 6.5f, 18.0f, 18.0f));
+        // Clock hands (12:15 style)
+        CGContextMoveToPoint(ctx, 14.0f, 10.5f);
+        CGContextAddLineToPoint(ctx, 14.0f, 15.5f);
+        CGContextAddLineToPoint(ctx, 17.8f, 17.2f);
+        CGContextStrokePath(ctx);
+        // Top-left & top-right alarm bells
+        CGContextMoveToPoint(ctx, 4.2f, 7.6f);
+        CGContextAddLineToPoint(ctx, 8.6f, 3.6f);
+        CGContextMoveToPoint(ctx, 23.8f, 7.6f);
+        CGContextAddLineToPoint(ctx, 19.4f, 3.6f);
+        CGContextStrokePath(ctx);
+        // Little bottom feet
+        CGContextMoveToPoint(ctx, 7.5f, 23.2f);
+        CGContextAddLineToPoint(ctx, 5.5f, 25.6f);
+        CGContextMoveToPoint(ctx, 20.5f, 23.2f);
+        CGContextAddLineToPoint(ctx, 22.5f, 25.6f);
+        CGContextStrokePath(ctx);
+    }
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+- (void)ensureAlarmWindow {
+    if (self.alarmWindow) return;
+    CGRect bounds = [UIScreen mainScreen].bounds;
+
+    UIWindow *win = [[UIWindow alloc] initWithFrame:bounds];
+    win.windowLevel = 2300.0f; // Above stock UIAlertNormalWindow (~2000) & SBAwayView (1000)
+    win.backgroundColor = [UIColor colorWithRed:0.05f green:0.055f blue:0.07f alpha:1.0f];
+    win.hidden = YES;
+    win.alpha = 0.0f;
+
+    self.alarmBackdropView = [[UIImageView alloc] initWithFrame:bounds];
+    self.alarmBackdropView.contentMode = UIViewContentModeScaleAspectFill;
+    self.alarmBackdropView.clipsToBounds = YES;
+    [win addSubview:self.alarmBackdropView];
+
+    self.alarmDimView = [[UIView alloc] initWithFrame:bounds];
+    self.alarmDimView.backgroundColor = [UIColor colorWithRed:0.03f green:0.035f blue:0.05f alpha:0.64f];
+    [win addSubview:self.alarmDimView];
+
+    self.alarmIconView = [[UIImageView alloc] initWithImage:LM18RenderAlarmBellIcon(28.0f)];
+    self.alarmIconView.contentMode = UIViewContentModeScaleAspectFit;
+    [win addSubview:self.alarmIconView];
+
+    self.alarmTimeLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.alarmTimeLabel.backgroundColor = [UIColor clearColor];
+    self.alarmTimeLabel.textColor = [UIColor whiteColor];
+    self.alarmTimeLabel.textAlignment = NSTextAlignmentCenter;
+    self.alarmTimeLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:74.0f];
+    if (!self.alarmTimeLabel.font) self.alarmTimeLabel.font = [UIFont boldSystemFontOfSize:74.0f];
+    self.alarmTimeLabel.adjustsFontSizeToFitWidth = YES;
+    self.alarmTimeLabel.minimumScaleFactor = 0.65f;
+    self.alarmTimeLabel.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.alarmTimeLabel.layer.shadowOpacity = 0.35f;
+    self.alarmTimeLabel.layer.shadowRadius = 10.0f;
+    self.alarmTimeLabel.layer.shadowOffset = CGSizeMake(0.0f, 3.0f);
+    [win addSubview:self.alarmTimeLabel];
+
+    self.alarmTitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.alarmTitleLabel.backgroundColor = [UIColor clearColor];
+    self.alarmTitleLabel.textColor = [UIColor colorWithWhite:1.0f alpha:0.90f];
+    self.alarmTitleLabel.textAlignment = NSTextAlignmentCenter;
+    self.alarmTitleLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:22.0f];
+    if (!self.alarmTitleLabel.font) self.alarmTitleLabel.font = [UIFont boldSystemFontOfSize:22.0f];
+    self.alarmTitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.alarmTitleLabel.numberOfLines = 2;
+    [win addSubview:self.alarmTitleLabel];
+
+    BOOL vi = LM18IsVietnamese();
+
+    self.alarmSnoozeButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.alarmSnoozeButton.backgroundColor = [UIColor colorWithRed:1.0f green:0.624f blue:0.039f alpha:1.0f];
+    [self.alarmSnoozeButton setTitle:(vi ? @"B\u00e1o l\u1ea1i" : @"Snooze") forState:UIControlStateNormal];
+    [self.alarmSnoozeButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.alarmSnoozeButton.titleLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:20.0f];
+    if (!self.alarmSnoozeButton.titleLabel.font) self.alarmSnoozeButton.titleLabel.font = [UIFont boldSystemFontOfSize:20.0f];
+    self.alarmSnoozeButton.layer.shadowColor = [UIColor colorWithRed:1.0f green:0.55f blue:0.0f alpha:1.0f].CGColor;
+    self.alarmSnoozeButton.layer.shadowOpacity = 0.36f;
+    self.alarmSnoozeButton.layer.shadowRadius = 14.0f;
+    self.alarmSnoozeButton.layer.shadowOffset = CGSizeMake(0.0f, 5.0f);
+    [self.alarmSnoozeButton addTarget:self action:@selector(onAlarmButtonDown:) forControlEvents:UIControlEventTouchDown];
+    [self.alarmSnoozeButton addTarget:self action:@selector(onAlarmButtonUp:) forControlEvents:(UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+    [self.alarmSnoozeButton addTarget:self action:@selector(onAlarmSnoozeTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [win addSubview:self.alarmSnoozeButton];
+
+    self.alarmStopButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [self.alarmStopButton setTitle:(vi ? @"D\u1eebng" : @"Stop") forState:UIControlStateNormal];
+    [self.alarmStopButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [self.alarmStopButton addTarget:self action:@selector(onAlarmButtonDown:) forControlEvents:UIControlEventTouchDown];
+    [self.alarmStopButton addTarget:self action:@selector(onAlarmButtonUp:) forControlEvents:(UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
+    [self.alarmStopButton addTarget:self action:@selector(onAlarmStopTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [win addSubview:self.alarmStopButton];
+
+    self.alarmWindow = win;
+    [self layoutAlarmWindow];
+}
+
+- (void)layoutAlarmWindow {
+    if (!self.alarmWindow) return;
+    CGRect bounds = [UIScreen mainScreen].bounds;
+    CGFloat w = bounds.size.width;
+    CGFloat h = bounds.size.height;
+    BOOL tall = (h >= 540.0f);
+
+    self.alarmWindow.frame = bounds;
+    self.alarmBackdropView.frame = bounds;
+    self.alarmDimView.frame = bounds;
+
+    CGFloat iconY = tall ? 66.0f : 44.0f;
+    self.alarmIconView.frame = CGRectMake(floorf((float)((w - 28.0f) * 0.5f)), iconY, 28.0f, 28.0f);
+    self.alarmTimeLabel.frame = CGRectMake(14.0f, iconY + 34.0f, w - 28.0f, 82.0f);
+    self.alarmTitleLabel.frame = CGRectMake(24.0f, iconY + 120.0f, w - 48.0f, 54.0f);
+
+    if (self.alarmCanSnooze) {
+        self.alarmSnoozeButton.hidden = NO;
+        CGFloat snW = 228.0f;
+        CGFloat snH = 62.0f;
+        CGFloat snY = h - (tall ? 206.0f : 180.0f);
+        self.alarmSnoozeButton.frame = CGRectMake(floorf((float)((w - snW) * 0.5f)), snY, snW, snH);
+        self.alarmSnoozeButton.layer.cornerRadius = snH * 0.5f;
+
+        CGFloat stW = 152.0f;
+        CGFloat stH = 48.0f;
+        CGFloat stY = h - (tall ? 106.0f : 90.0f);
+        self.alarmStopButton.frame = CGRectMake(floorf((float)((w - stW) * 0.5f)), stY, stW, stH);
+        self.alarmStopButton.layer.cornerRadius = stH * 0.5f;
+        self.alarmStopButton.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.16f];
+        self.alarmStopButton.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.24f].CGColor;
+        self.alarmStopButton.layer.borderWidth = 0.75f;
+        self.alarmStopButton.layer.shadowOpacity = 0.0f;
+        self.alarmStopButton.titleLabel.font = [UIFont fontWithName:@"HelveticaNeue-Medium" size:17.0f];
+        if (!self.alarmStopButton.titleLabel.font) self.alarmStopButton.titleLabel.font = [UIFont boldSystemFontOfSize:17.0f];
+    } else {
+        self.alarmSnoozeButton.hidden = YES;
+        CGFloat stW = 228.0f;
+        CGFloat stH = 62.0f;
+        CGFloat stY = h - (tall ? 156.0f : 134.0f);
+        self.alarmStopButton.frame = CGRectMake(floorf((float)((w - stW) * 0.5f)), stY, stW, stH);
+        self.alarmStopButton.layer.cornerRadius = stH * 0.5f;
+        self.alarmStopButton.backgroundColor = [UIColor colorWithRed:1.0f green:0.624f blue:0.039f alpha:1.0f];
+        self.alarmStopButton.layer.borderWidth = 0.0f;
+        self.alarmStopButton.layer.shadowColor = [UIColor colorWithRed:1.0f green:0.55f blue:0.0f alpha:1.0f].CGColor;
+        self.alarmStopButton.layer.shadowOpacity = 0.36f;
+        self.alarmStopButton.layer.shadowRadius = 14.0f;
+        self.alarmStopButton.layer.shadowOffset = CGSizeMake(0.0f, 5.0f);
+        self.alarmStopButton.titleLabel.font = [UIFont fontWithName:@"HelveticaNeue-Bold" size:20.0f];
+        if (!self.alarmStopButton.titleLabel.font) self.alarmStopButton.titleLabel.font = [UIFont boldSystemFontOfSize:20.0f];
+    }
+}
+
+- (void)updateAlarmClockText {
+    if (!self.alarmTimeLabel) return;
+    static NSDateFormatter *sAlarmFmt = nil;
+    if (!sAlarmFmt) {
+        sAlarmFmt = [[NSDateFormatter alloc] init];
+        [sAlarmFmt setDateFormat:@"HH:mm"];
+    }
+    self.alarmTimeLabel.text = [sAlarmFmt stringFromDate:[NSDate date]];
+}
+
+- (void)hideStockAlertSheetForItem:(id)item {
+    if (!item || ![item respondsToSelector:@selector(alertSheet)]) return;
+    UIAlertView *sheet = [(LM18AlertItemStub *)item alertSheet];
+    if ([sheet isKindOfClass:[UIView class]]) {
+        sheet.alpha = 0.0f;
+        sheet.hidden = YES;
+        if (sheet.superview && [NSStringFromClass([sheet.superview class]) rangeOfString:@"Dimming" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            sheet.superview.alpha = 0.0f;
+        }
+    }
+}
+
+- (void)inspectAlarmCapabilitiesAndTitle {
+    BOOL vi = LM18IsVietnamese();
+    NSString *title = nil;
+    NSString *msg = nil;
+
+    id bul = self.activeAlarmBulletin;
+    if (bul) {
+        if ([bul respondsToSelector:@selector(title)]) title = [(LM18BulletinStub *)bul title];
+        if ([bul respondsToSelector:@selector(message)]) msg = [(LM18BulletinStub *)bul message];
+    }
+
+    UIAlertView *sheet = (self.activeAlarmAlertItem && [self.activeAlarmAlertItem respondsToSelector:@selector(alertSheet)])
+        ? [(LM18AlertItemStub *)self.activeAlarmAlertItem alertSheet] : nil;
+    if (sheet) {
+        if ((!title || title.length == 0) && sheet.title.length > 0) title = sheet.title;
+        if ((!msg || msg.length == 0) && sheet.message.length > 0) msg = sheet.message;
+    }
+
+    NSString *displayLabel = nil;
+    if (msg.length > 0 && ![msg isEqualToString:@"Clock"] && ![msg isEqualToString:@"\u0110\u1ed3ng h\u1ed3"]) {
+        displayLabel = msg;
+    } else if (title.length > 0 && ![title isEqualToString:@"Clock"] && ![title isEqualToString:@"\u0110\u1ed3ng h\u1ed3"]) {
+        displayLabel = title;
+    } else {
+        displayLabel = vi ? @"B\u00e1o th\u1ee9c" : @"Alarm";
+    }
+    self.alarmTitleLabel.text = displayLabel;
+
+    NSArray *snoozeWords = [NSArray arrayWithObjects:@"b\u00e1o l\u1ea1i", @"snooze", @"nh\u1eafc l\u1ea1i", @"t\u1ea1m d\u1eebng", nil];
+    NSArray *stopWords = [NSArray arrayWithObjects:@"d\u1eebng", @"stop", @"ok", @"\u0111\u00f3ng", @"close", @"t\u1eaft", @"dismiss", nil];
+
+    self.alarmSnoozeButtonIndex = -1;
+    self.alarmStopButtonIndex = -1;
+    BOOL canSnooze = NO;
+
+    if (sheet && sheet.numberOfButtons > 0) {
+        for (NSInteger i = 0; i < sheet.numberOfButtons; i++) {
+            NSString *bt = [sheet buttonTitleAtIndex:i];
+            if (LM18TextMatchesAny(bt, snoozeWords)) {
+                self.alarmSnoozeButtonIndex = i;
+                canSnooze = YES;
+            } else if (LM18TextMatchesAny(bt, stopWords)) {
+                self.alarmStopButtonIndex = i;
+            }
+        }
+        // On iOS 6 Lock Screen with Snooze ON, stock alertSheet has 1 single Snooze button while Stop is on the Lock Bar
+        if (sheet.numberOfButtons == 1 && self.alarmSnoozeButtonIndex < 0 && self.alarmStopButtonIndex < 0) {
+            self.alarmSnoozeButtonIndex = 0;
+            canSnooze = YES;
+        }
+    }
+
+    if (!canSnooze && bul) {
+        if ([bul respondsToSelector:@selector(snoozeAction)] && [(LM18BulletinStub *)bul snoozeAction] != nil) {
+            canSnooze = YES;
+        } else if ([bul respondsToSelector:@selector(alternateAction)] && [(LM18BulletinStub *)bul alternateAction] != nil) {
+            canSnooze = YES;
+        } else if ([bul respondsToSelector:@selector(buttons)]) {
+            NSArray *btns = [(LM18BulletinStub *)bul buttons];
+            if ([btns isKindOfClass:[NSArray class]] && btns.count > 0) {
+                canSnooze = YES;
+            }
+        }
+    }
+
+    // Countdown timers never have Snooze
+    if (LM18TextMatchesAny(displayLabel, [NSArray arrayWithObjects:@"h\u1eb9n gi\u1edd", @"timer", nil]) && self.alarmSnoozeButtonIndex < 0) {
+        canSnooze = NO;
+    }
+
+    self.alarmCanSnooze = canSnooze;
+    [self layoutAlarmWindow];
+}
+
+- (void)presentAlarmOverlay {
+    [self ensureAlarmWindow];
+    [self closeNotificationCenterAnimated:NO];
+    [self inspectAlarmCapabilitiesAndTitle];
+    [self updateAlarmClockText];
+
+    UIImage *bg = self.cachedWallpaperBlur;
+    if (!bg && self.awayView) {
+        bg = LM18BlurredLockWallpaper(self.awayView, self.lockContainer, self.expandedOverlay, nil);
+        if (bg) self.cachedWallpaperBlur = bg;
+    }
+    self.alarmBackdropView.image = bg;
+
+    [self.alarmClockTimer invalidate];
+    self.alarmClockTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                            target:self
+                                                          selector:@selector(updateAlarmClockText)
+                                                          userInfo:nil
+                                                           repeats:YES];
+
+    // Gentle pulse on the orange alarm icon
+    [self.alarmIconView.layer removeAnimationForKey:@"lm18AlarmPulse"];
+    CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    pulse.fromValue = [NSNumber numberWithFloat:1.0f];
+    pulse.toValue = [NSNumber numberWithFloat:0.45f];
+    pulse.duration = 0.85;
+    pulse.autoreverses = YES;
+    pulse.repeatCount = HUGE_VALF;
+    [self.alarmIconView.layer addAnimation:pulse forKey:@"lm18AlarmPulse"];
+
+    if (!self.alarmActive) {
+        self.alarmActive = YES;
+        self.alarmWindow.hidden = NO;
+        self.alarmWindow.alpha = 0.0f;
+        self.alarmSnoozeButton.transform = CGAffineTransformMakeScale(0.94f, 0.94f);
+        self.alarmStopButton.transform = CGAffineTransformMakeScale(0.94f, 0.94f);
+        LM18FluidAnimate(0.32, ^{
+            self.alarmWindow.alpha = 1.0f;
+            self.alarmSnoozeButton.transform = CGAffineTransformIdentity;
+            self.alarmStopButton.transform = CGAffineTransformIdentity;
+        }, nil);
+    } else {
+        self.alarmWindow.hidden = NO;
+        self.alarmWindow.alpha = 1.0f;
+    }
+    LM18RestartLockScreenDimTimer();
+}
+
+- (void)dismissAlarmOverlayAnimated:(BOOL)animated {
+    [self.alarmClockTimer invalidate];
+    self.alarmClockTimer = nil;
+    [self.alarmIconView.layer removeAnimationForKey:@"lm18AlarmPulse"];
+
+    self.activeAlarmAlertItem = nil;
+    self.activeAlarmBulletin = nil;
+    self.activeAlarmObserver = nil;
+    self.activeAlarmBulletinID = nil;
+    self.alarmSnoozeButtonIndex = -1;
+    self.alarmStopButtonIndex = -1;
+
+    if (!self.alarmActive && (!self.alarmWindow || self.alarmWindow.hidden)) return;
+    self.alarmActive = NO;
+
+    if (animated && self.alarmWindow && !self.alarmWindow.hidden) {
+        LM18FluidAnimate(0.28, ^{
+            self.alarmWindow.alpha = 0.0f;
+        }, ^(BOOL finished) {
+            if (!self.alarmActive) {
+                self.alarmWindow.hidden = YES;
+            }
+        });
+    } else if (self.alarmWindow) {
+        self.alarmWindow.alpha = 0.0f;
+        self.alarmWindow.hidden = YES;
+    }
+}
+
+- (void)killAlarmSoundSafetyNetForBulletin:(id)bulletin {
+    Class scCls = NSClassFromString(@"SBBulletinSoundController");
+    if (!scCls) return;
+    id sc = nil;
+    if ([scCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+        sc = [(id)scCls sharedInstanceIfExists];
+    } else if ([scCls respondsToSelector:@selector(sharedInstance)]) {
+        sc = [(id)scCls sharedInstance];
+    }
+    if (!sc) return;
+    if (bulletin && [sc respondsToSelector:@selector(killSoundForBulletin:)]) {
+        [(LM18BulletinSoundControllerStub *)sc killSoundForBulletin:bulletin];
+    } else if ([sc respondsToSelector:@selector(killSounds)]) {
+        [(LM18BulletinSoundControllerStub *)sc killSounds];
+    }
+}
+
+- (void)onAlarmButtonDown:(UIButton *)btn {
+    [UIView animateWithDuration:0.12 animations:^{
+        btn.transform = CGAffineTransformMakeScale(0.94f, 0.94f);
+        btn.alpha = 0.86f;
+    }];
+}
+
+- (void)onAlarmButtonUp:(UIButton *)btn {
+    [UIView animateWithDuration:0.20 animations:^{
+        btn.transform = CGAffineTransformIdentity;
+        btn.alpha = 1.0f;
+    }];
+}
+
+- (void)onAlarmSnoozeTapped:(UIButton *)btn {
+    [self onAlarmButtonUp:btn];
+    id item = self.activeAlarmAlertItem;
+    id bul = self.activeAlarmBulletin;
+    id obs = self.activeAlarmObserver;
+    NSInteger snIdx = self.alarmSnoozeButtonIndex;
+
+    BOOL handled = NO;
+    UIAlertView *sheet = (item && [item respondsToSelector:@selector(alertSheet)])
+        ? [(LM18AlertItemStub *)item alertSheet] : nil;
+    if (sheet && snIdx >= 0 && snIdx < sheet.numberOfButtons) {
+        [sheet dismissWithClickedButtonIndex:snIdx animated:NO];
+        handled = YES;
+    }
+
+    if (!handled && bul && obs && [obs respondsToSelector:@selector(sendResponse:)]) {
+        id resp = nil;
+        if ([bul respondsToSelector:@selector(responseForSnoozeAction)]) {
+            resp = [(LM18BulletinStub *)bul responseForSnoozeAction];
+        }
+        if (!resp && [bul respondsToSelector:@selector(responseForButtonActionAtIndex:)]) {
+            resp = [(LM18BulletinStub *)bul responseForButtonActionAtIndex:0];
+        }
+        if (!resp && [bul respondsToSelector:@selector(responseForAlternateAction)]) {
+            resp = [(LM18BulletinStub *)bul responseForAlternateAction];
+        }
+        if (resp) {
+            [(LM18BBObserverStub *)obs sendResponse:resp];
+            handled = YES;
+        }
+    }
+
+    if (!handled && item) {
+        Class aicCls = NSClassFromString(@"SBAlertItemsController");
+        id aic = (aicCls && [aicCls respondsToSelector:@selector(sharedInstanceIfExists)])
+            ? [(id)aicCls sharedInstanceIfExists] : nil;
+        if (aic && [aic respondsToSelector:@selector(deactivateAlertItem:reason:)]) {
+            [(SBAlertItemsController *)aic deactivateAlertItem:item reason:1];
+        } else if ([item respondsToSelector:@selector(dismiss:)]) {
+            [(LM18AlertItemStub *)item dismiss:1];
+        }
+    }
+
+    [self killAlarmSoundSafetyNetForBulletin:bul];
+    if (bul) {
+        LM18RemoveUnreadBulletinObj(bul);
+        [self handleNotificationsDataChanged:NO];
+    }
+    [self dismissAlarmOverlayAnimated:YES];
+}
+
+- (void)onAlarmStopTapped:(UIButton *)btn {
+    [self onAlarmButtonUp:btn];
+    id item = self.activeAlarmAlertItem;
+    id bul = self.activeAlarmBulletin;
+    id obs = self.activeAlarmObserver;
+    NSInteger stIdx = self.alarmStopButtonIndex;
+
+    BOOL handled = NO;
+    UIAlertView *sheet = (item && [item respondsToSelector:@selector(alertSheet)])
+        ? [(LM18AlertItemStub *)item alertSheet] : nil;
+
+    // 1. If stock alert sheet has an explicit Stop / OK button (Timer or Snooze OFF), click it natively
+    if (sheet && stIdx >= 0 && stIdx < sheet.numberOfButtons) {
+        [sheet dismissWithClickedButtonIndex:stIdx animated:NO];
+        handled = YES;
+    }
+
+    // 2. Otherwise (Lock Screen Alarm with Snooze ON), send native Default (Stop) BBResponse so Clock stops & cancels snooze
+    if (!handled && bul && obs && [obs respondsToSelector:@selector(sendResponse:)]) {
+        id resp = nil;
+        if ([bul respondsToSelector:@selector(responseForDefaultAction)]) {
+            resp = [(LM18BulletinStub *)bul responseForDefaultAction];
+        }
+        if (!resp && [bul respondsToSelector:@selector(responseForAcknowledgeAction)]) {
+            resp = [(LM18BulletinStub *)bul responseForAcknowledgeAction];
+        }
+        if (resp) {
+            [(LM18BBObserverStub *)obs sendResponse:resp];
+            handled = YES;
+        }
+    }
+
+    // 3. Fallback: invoke SBBulletinModalAlert's own unlock/stop action
+    if (!handled && item && [item respondsToSelector:@selector(performUnlockAction)]) {
+        [(LM18AlertItemStub *)item performUnlockAction];
+        handled = YES;
+    }
+
+    // 4. Cleanly deactivate the hidden stock modal alert (reason 0 = deactivate, never snooze!)
+    if (item) {
+        Class aicCls = NSClassFromString(@"SBAlertItemsController");
+        id aic = (aicCls && [aicCls respondsToSelector:@selector(sharedInstanceIfExists)])
+            ? [(id)aicCls sharedInstanceIfExists] : nil;
+        if (aic && [aic respondsToSelector:@selector(deactivateAlertItem:reason:)]) {
+            [(SBAlertItemsController *)aic deactivateAlertItem:item reason:0];
+        } else if (aic && [aic respondsToSelector:@selector(deactivateAlertItem:)]) {
+            [(SBAlertItemsController *)aic deactivateAlertItem:item];
+        } else if ([item respondsToSelector:@selector(dismiss:)]) {
+            [(LM18AlertItemStub *)item dismiss:0];
+        }
+    }
+
+    [self killAlarmSoundSafetyNetForBulletin:bul];
+    if (bul) {
+        LM18RemoveUnreadBulletinObj(bul);
+        [self handleNotificationsDataChanged:NO];
+    }
+    [self dismissAlarmOverlayAnimated:YES];
+}
+
+- (void)handleAlarmBulletinAdded:(id)bulletin observer:(id)observer {
+    if (!bulletin || !LM18IsDeviceLocked()) return;
+    self.activeAlarmBulletin = bulletin;
+    if (observer) self.activeAlarmObserver = observer;
+    self.activeAlarmBulletinID = LM18BulletinUniqueID(bulletin);
+    [self presentAlarmOverlay];
+}
+
+- (void)handleAlarmBulletinRemoved:(id)bulletin {
+    if (!self.alarmActive || !bulletin) return;
+    NSString *bid = LM18BulletinUniqueID(bulletin);
+    BOOL match = (bulletin == self.activeAlarmBulletin) ||
+                 (bid.length > 0 && self.activeAlarmBulletinID.length > 0 && [bid isEqualToString:self.activeAlarmBulletinID]);
+    if (match) {
+        [self dismissAlarmOverlayAnimated:YES];
+    }
+}
+
+- (void)handleAlarmAlertItemActivated:(id)item {
+    if (!item || !LM18IsDeviceLocked()) return;
+    self.activeAlarmAlertItem = item;
+    id bul = LM18BulletinFromAlertItem(item);
+    if (bul) {
+        self.activeAlarmBulletin = bul;
+        self.activeAlarmBulletinID = LM18BulletinUniqueID(bul);
+    }
+    [self hideStockAlertSheetForItem:item];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 60000000LL), dispatch_get_main_queue(), ^{
+        if (self.alarmActive && self.activeAlarmAlertItem == item) {
+            [self hideStockAlertSheetForItem:item];
+            [self inspectAlarmCapabilitiesAndTitle];
+        }
+    });
+    [self presentAlarmOverlay];
+}
+
+- (void)handleAlarmAlertItemDeactivated:(id)item {
+    if (!self.alarmActive) return;
+    if (!item || item == self.activeAlarmAlertItem) {
+        [self dismissAlarmOverlayAnimated:YES];
     }
 }
 
@@ -6402,8 +7074,25 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     %orig;
     if (bulletin) {
         LM18RunOnMainSyncOrAsync(^{
+            if (LM18IsClockAlarmBulletin(bulletin) && LM18IsDeviceLocked()) {
+                [[LM18LockController sharedController] handleAlarmBulletinAdded:bulletin observer:observer];
+                return;
+            }
             BOOL inserted = LM18UpsertUnreadBulletin(bulletin, YES);
             [[LM18LockController sharedController] handleNotificationsDataChanged:inserted];
+        });
+    }
+}
+
+- (void)observer:(id)observer removeBulletin:(id)bulletin {
+    gLM18BulletinListController = self;
+    %orig;
+    if (bulletin) {
+        LM18RunOnMainSyncOrAsync(^{
+            [[LM18LockController sharedController] handleAlarmBulletinRemoved:bulletin];
+            if (LM18RemoveUnreadBulletinObj(bulletin)) {
+                [[LM18LockController sharedController] handleNotificationsDataChanged:NO];
+            }
         });
     }
 }
@@ -6413,6 +7102,10 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     %orig;
     if (bulletin) {
         LM18RunOnMainSyncOrAsync(^{
+            if (LM18IsClockAlarmBulletin(bulletin) && LM18IsDeviceLocked()) {
+                [[LM18LockController sharedController] handleAlarmBulletinAdded:bulletin observer:observer];
+                return;
+            }
             LM18UpsertUnreadBulletin(bulletin, YES);
             [[LM18LockController sharedController] handleNotificationsDataChanged:NO];
         });
@@ -6443,6 +7136,10 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     %orig;
     if (bulletin) {
         LM18RunOnMainSyncOrAsync(^{
+            if (LM18IsClockAlarmBulletin(bulletin) && LM18IsDeviceLocked()) {
+                [[LM18LockController sharedController] handleAlarmBulletinAdded:bulletin observer:observer];
+                return;
+            }
             BOOL inserted = LM18UpsertUnreadBulletin(bulletin, YES);
             [[LM18LockController sharedController] handleNotificationsDataChanged:inserted];
         });
@@ -6454,6 +7151,7 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
     %orig;
     if (bulletin) {
         LM18RunOnMainSyncOrAsync(^{
+            [[LM18LockController sharedController] handleAlarmBulletinRemoved:bulletin];
             if (LM18RemoveUnreadBulletinObj(bulletin)) {
                 [[LM18LockController sharedController] handleNotificationsDataChanged:NO];
             }
@@ -6477,8 +7175,30 @@ static BOOL LM18CancelNotificationCenterSwipe(void) {
 %hook SBAlertItemsController
 
 - (void)activateAlertItem:(id)item {
-    [[LM18LockController sharedController] handleNewNotificationOrAlert];
+    BOOL isLockAlarm = (LM18IsClockAlarmAlertItem(item) && LM18IsDeviceLocked());
+    if (!isLockAlarm) {
+        [[LM18LockController sharedController] handleNewNotificationOrAlert];
+    }
     %orig;
+    if (isLockAlarm) {
+        LM18RunOnMainSyncOrAsync(^{
+            [[LM18LockController sharedController] handleAlarmAlertItemActivated:item];
+        });
+    }
+}
+
+- (void)deactivateAlertItem:(id)item {
+    %orig;
+    LM18RunOnMainSyncOrAsync(^{
+        [[LM18LockController sharedController] handleAlarmAlertItemDeactivated:item];
+    });
+}
+
+- (void)deactivateAlertItem:(id)item reason:(int)reason {
+    %orig;
+    LM18RunOnMainSyncOrAsync(^{
+        [[LM18LockController sharedController] handleAlarmAlertItemDeactivated:item];
+    });
 }
 
 %end
