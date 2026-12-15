@@ -5848,19 +5848,6 @@ static BOOL LM18IsDeviceLocked(void) {
     return NO;
 }
 
-static NSString *LM18BulletinSectionID(id bulletin) {
-    if (!bulletin) return nil;
-    if ([bulletin respondsToSelector:@selector(sectionID)]) {
-        NSString *s = [(LM18BulletinStub *)bulletin sectionID];
-        if ([s isKindOfClass:[NSString class]] && s.length > 0) return s;
-    }
-    if ([bulletin respondsToSelector:@selector(section)]) {
-        NSString *s = [(LM18BulletinStub *)bulletin section];
-        if ([s isKindOfClass:[NSString class]] && s.length > 0) return s;
-    }
-    return nil;
-}
-
 static NSString *LM18BulletinUniqueID(id bulletin) {
     if (!bulletin) return nil;
     if ([bulletin respondsToSelector:@selector(bulletinID)]) {
