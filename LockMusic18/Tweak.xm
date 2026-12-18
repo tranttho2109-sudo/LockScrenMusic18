@@ -1338,7 +1338,7 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [UIView animateWithDuration:0.18 animations:^{
         [self updateBarGeometry];
     }];
-    [self sendActionsForControlEvents:UIControlEventTouchUpInside];
+    // Note: UIControl dispatches UIControlEventTouchUpInside / TouchUpOutside natively right after this returns!
 }
 
 - (void)cancelTrackingWithEvent:(UIEvent *)event {
@@ -1346,7 +1346,6 @@ static UIImage *LM18PlaceholderArtworkImage(void) {
     [UIView animateWithDuration:0.18 animations:^{
         [self updateBarGeometry];
     }];
-    [self sendActionsForControlEvents:UIControlEventTouchCancel];
 }
 
 @end
@@ -2198,6 +2197,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 @property (nonatomic, assign) BOOL expandedMode;
 @property (nonatomic, assign) double trackDuration;
 @property (nonatomic, assign) BOOL isPlaying;
+@property (nonatomic, assign) CFAbsoluteTime seekGraceUntil;
 - (void)updateBackdropImage:(UIImage *)blurredWallpaper screenBounds:(CGRect)screenBounds;
 - (void)updateTitle:(NSString *)title artist:(NSString *)artist artwork:(UIImage *)artwork;
 - (void)updateIsPlaying:(BOOL)playing waveformAllowed:(BOOL)waveformAllowed;
@@ -2296,7 +2296,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 
         self.scrubber = [[LM18PillSlider alloc] initWithFrame:CGRectZero];
         [self.scrubber addTarget:self action:@selector(onScrubberChanged:) forControlEvents:UIControlEventValueChanged];
-        [self.scrubber addTarget:self action:@selector(onScrubberReleased:) forControlEvents:UIControlEventTouchUpInside];
+        [self.scrubber addTarget:self action:@selector(onScrubberReleased:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside)];
         [self.glassView addSubview:self.scrubber];
 
         self.transportContainer = [[UIView alloc] initWithFrame:CGRectZero];
@@ -2339,7 +2339,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 
         self.volumeSlider = [[LM18PillSlider alloc] initWithFrame:CGRectZero];
         [self.volumeSlider addTarget:self action:@selector(onVolumeSliderChanged:) forControlEvents:UIControlEventValueChanged];
-        [self.volumeSlider addTarget:self action:@selector(onVolumeSliderReleased:) forControlEvents:UIControlEventTouchUpInside];
+        [self.volumeSlider addTarget:self action:@selector(onVolumeSliderReleased:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
         [self.volumeContainer addSubview:self.volumeSlider];
 
         self.volDoneButton = [self makeControlButtonWithImage:LM18AirPlayIconImage() alpha:1.0f action:@selector(onAirPlayTapped:)];
@@ -2474,7 +2474,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
     if (duration > 0.0 && elapsed > duration) elapsed = duration;
     self.trackDuration = duration;
 
-    if (!self.scrubber.isDragging) {
+    if (!self.scrubber.isDragging && CFAbsoluteTimeGetCurrent() >= self.seekGraceUntil) {
         float frac = (duration > 0.5) ? (float)(elapsed / duration) : 0.0f;
         [self.scrubber setValue:frac animated:NO];
         self.elapsedLabel.text = LM18FormatTime(elapsed, NO);
@@ -2525,6 +2525,7 @@ static NSString *LM18LoadCustomClockFontName(void) {
 }
 
 - (void)onScrubberReleased:(LM18PillSlider *)slider {
+    self.seekGraceUntil = CFAbsoluteTimeGetCurrent() + 0.55;
     if (self.delegate) [self.delegate card:self didSeekToFraction:slider.value];
 }
 
@@ -6507,7 +6508,7 @@ static UIImage *LM18RenderAlarmBellIcon(CGFloat side) {
         LM18TryMediaRemoteSetElapsedTime(target);
     }
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 550000000LL), dispatch_get_main_queue(), ^{
         [self refreshNowPlayingAnimated:NO];
     });
 }
